@@ -54,7 +54,6 @@ class FullSuggestionsBar(
         private val PRESSED_BLUE = Color.rgb(100, 150, 255) // Align with variation bar press state
         private val DEFAULT_SUGGESTION_COLOR = Color.argb(100, 17, 17, 17)
         private const val FLASH_DURATION_MS = 160L
-        private const val BASE_HEIGHT_DP = 36f
     }
 
     private var container: LinearLayout? = null
@@ -63,6 +62,7 @@ class FullSuggestionsBar(
     private var minimalRightButtonsContainer: LinearLayout? = null
     private var hamburgerMenuView: HamburgerMenuView? = null
     private var lastMinimalUiActive: Boolean? = null
+    private var slimActive: Boolean = false
     private var lastSlots: List<String?> = emptyList()
     private var lastSuggestionsBold: Boolean? = null
     private var assets: AssetManager? = null
@@ -118,7 +118,11 @@ class FullSuggestionsBar(
     }
 
     private val targetHeightPx: Int
-        get() = dpToPx(BASE_HEIGHT_DP * (themeOverride?.suggestionsHeightScale ?: 1f).coerceIn(0.65f, 1.6f))
+        get() = computeSuggestionsRowHeightPx(
+            suggestionsHeightScale = themeOverride?.suggestionsHeightScale ?: 1f,
+            slimActive = slimActive,
+            density = context.resources.displayMetrics.density
+        )
 
     /**
      * Sets the assets and IME service class needed for subtype cycling.
@@ -298,6 +302,10 @@ class FullSuggestionsBar(
 
     fun setMinimalUiActive(isActive: Boolean) {
         lastMinimalUiActive = isActive
+        if (slimActive != isActive) {
+            slimActive = isActive
+            applyHeight()
+        }
         renderMinimalUiButtons()
         hamburgerMenuView?.setMinimalUiActive(isActive)
     }
