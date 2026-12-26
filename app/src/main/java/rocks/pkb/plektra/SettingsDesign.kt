@@ -2,12 +2,10 @@ package rocks.pkb.plektra
 
 import androidx.compose.foundation.BorderStroke
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.union
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.focus.focusProperties
@@ -16,10 +14,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -41,7 +41,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -51,6 +50,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -70,6 +70,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,11 +87,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
@@ -150,11 +154,6 @@ internal object SettingsText {
         (110f / LocalDensity.current.fontScale.coerceAtLeast(1f)).toInt()
 }
 
-/** Receives section headings and their coordinates for [SettingsSectionScrollColumn]. */
-internal fun interface SettingsSectionIndex {
-    fun onSection(label: String, level: SettingsHeadingLevel, coordinates: LayoutCoordinates)
-}
-
 internal val LocalSettingsSectionIndex = staticCompositionLocalOf<SettingsSectionIndex?> { null }
 
 /** True while a page is the root of a detail pane: it has no Back button of its own. */
@@ -190,32 +189,23 @@ internal object SettingsTypography {
 
 /** Theme-coherent semantic color roles derived solely from [MaterialTheme.colorScheme]. */
 internal object SettingsColors {
+    // Existing callers also use the role for grouping. All settings share one accent.
     @Composable
-    fun accent(role: SettingsAccentRole = SettingsAccentRole.PRIMARY): Color = when (role) {
-        SettingsAccentRole.PRIMARY -> MaterialTheme.colorScheme.primary
-        SettingsAccentRole.TERTIARY -> MaterialTheme.colorScheme.tertiary
-        SettingsAccentRole.SECONDARY -> MaterialTheme.colorScheme.secondary
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun accent(role: SettingsAccentRole = SettingsAccentRole.PRIMARY): Color = MaterialTheme.colorScheme.primary
 
-    @Composable
-    fun iconContainer(role: SettingsAccentRole = SettingsAccentRole.PRIMARY): Color = when (role) {
-        SettingsAccentRole.PRIMARY -> MaterialTheme.colorScheme.primaryContainer
-        SettingsAccentRole.TERTIARY -> MaterialTheme.colorScheme.tertiaryContainer
-        SettingsAccentRole.SECONDARY -> MaterialTheme.colorScheme.secondaryContainer
-    }
-
-    @Composable
-    fun onIconContainer(role: SettingsAccentRole = SettingsAccentRole.PRIMARY): Color = when (role) {
-        SettingsAccentRole.PRIMARY -> MaterialTheme.colorScheme.onPrimaryContainer
-        SettingsAccentRole.TERTIARY -> MaterialTheme.colorScheme.onTertiaryContainer
-        SettingsAccentRole.SECONDARY -> MaterialTheme.colorScheme.onSecondaryContainer
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun categoryColors(scheme: ColorScheme, role: SettingsAccentRole): Pair<Color, Color> =
+        scheme.primaryContainer to scheme.onPrimaryContainer
 
     @Composable fun icon(role: SettingsAccentRole = SettingsAccentRole.PRIMARY): Color = accent(role)
+
+    /** Section headings of the same rank share one colour on every page, whatever their accent role. */
+    @Composable fun heading(): Color = MaterialTheme.colorScheme.primary
     @Composable fun value(): Color = MaterialTheme.colorScheme.primary
     @Composable fun supportingText(): Color = MaterialTheme.colorScheme.onSurfaceVariant
     @Composable fun sectionDivider(): Color = MaterialTheme.colorScheme.outlineVariant
-    @Composable fun disabled(color: Color): Color = color.copy(alpha = 0.38f)
+    fun disabled(color: Color): Color = color.copy(alpha = 0.38f)
 }
 
 @Composable
@@ -230,6 +220,7 @@ internal fun currentSettingsStyle(): AppSettingsStyle =
  * element by element and offers the global settings search, which takes the title's
  * place in the same row until it is closed (Back, Escape or the close button).
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun PlektraSettingsHeader(
     title: String,
@@ -245,12 +236,15 @@ internal fun PlektraSettingsHeader(
     val showBack = onBack != null && !detailRoot
     // The detail pane of a two-pane layout sits next to the list's own search field.
     val searchAvailable = fullscreen && !detailRoot
-    var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
+    // Dismiss the focusable search window in the same composition that reveals a linked row.
+    val linkSerial = LocalSettingLinkSerial.current
+    var searchOpen by rememberSaveable(linkSerial) { mutableStateOf(false) }
+    var searchQuery by rememberSaveable(linkSerial) { mutableStateOf("") }
     val searching = searchAvailable && searchOpen
     val context = LocalContext.current
     val navigator = LocalSettingEntryNavigator.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val pageFocus = androidx.compose.ui.platform.LocalFocusManager.current
     val searchFieldFocus = remember { FocusRequester() }
     val searchButtonFocus = remember { FocusRequester() }
     var returnFocus by remember { mutableStateOf(false) }
@@ -264,7 +258,7 @@ internal fun PlektraSettingsHeader(
     // Results lie over the unchanged page below the header, so closing finds it as it was.
     val resultsPanel: (@Composable () -> Unit)? = if (searching && searchQuery.isNotBlank()) {
         {
-            val results = remember(searchQuery, context) { SettingLinkRegistry.search(context, searchQuery) }
+            val results = rememberSettingSearchResults(searchQuery)
             val pane = stringResource(R.string.settings_search_hint)
             Surface(
                 modifier = Modifier.semantics { paneTitle = pane },
@@ -272,23 +266,25 @@ internal fun PlektraSettingsHeader(
                 contentColor = MaterialTheme.colorScheme.onBackground
             ) {
                 SettingsSearchResultList(
+                    query = searchQuery,
                     results = results,
                     onOpen = { entry ->
                         closeSearch()
                         navigator?.invoke(entry) ?: openSettingEntryByLink(context, entry)
                     },
-                    modifier = Modifier.windowInsetsPadding(
-                        WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom)
-                    )
+                    // The panel reaches the window bottom; raw insets, as an outer IME area may have consumed them.
+                    modifier = Modifier.padding(bottom = with(LocalDensity.current) {
+                        maxOf(WindowInsets.ime.getBottom(this), WindowInsets.navigationBars.getBottom(this)).toDp()
+                    })
                 )
             }
         }
     } else null
-    SettingsHeaderWithPanel(modifier, searching, ::closeSearch, resultsPanel) {
+    SettingsHeaderWithPanel(modifier, searching, ::closeSearch, resultsPanel) { showSearchField ->
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.statusBars),
+            .then(if (fullscreen) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars)),
         color = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground
     ) {
@@ -326,7 +322,7 @@ internal fun PlektraSettingsHeader(
             val pageActions: @Composable () -> Unit = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (searchAvailable) {
-                        if (!searching && returnFocus) {
+                        if (!showSearchField && returnFocus) {
                             LaunchedEffect(Unit) {
                                 androidx.compose.runtime.withFrameNanos { }
                                 searchButtonFocus.requestFocus()
@@ -334,8 +330,12 @@ internal fun PlektraSettingsHeader(
                             }
                         }
                         IconButton(
-                            onClick = { searchOpen = true },
-                            modifier = if (searching) Modifier else Modifier.focusProperties { canFocus = true }.focusRequester(searchButtonFocus)
+                            onClick = {
+                                // A local editor stays mounted behind the search window.
+                                pageFocus.clearFocus()
+                                searchOpen = true
+                            },
+                            modifier = if (showSearchField) Modifier else Modifier.focusProperties { canFocus = true }.focusRequester(searchButtonFocus)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Search,
@@ -349,14 +349,14 @@ internal fun PlektraSettingsHeader(
             val normalPadStart = if (showBack) 4.dp else SettingsSpace.edge
             SettingsHeaderRow(
                 cutouts = settingsHeaderCutouts(fullscreen),
-                padStart = if (searching) 4.dp else normalPadStart,
+                padStart = if (showSearchField) 4.dp else normalPadStart,
                 padEnd = 8.dp,
                 // Searching keeps the height of the title row: same row, same content start below.
-                reference = if (searching) {
+                reference = if (showSearchField) {
                     SettingsHeaderRowReference(normalPadStart, backButton, titleBlock, pageActions)
                 } else null,
                 start = {
-                    if (searching) {
+                    if (showSearchField) {
                         IconButton(onClick = { closeSearch() }) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -368,11 +368,27 @@ internal fun PlektraSettingsHeader(
                     }
                 },
                 middle = {
-                    if (searching) {
+                    if (showSearchField) {
                         val inputMethod = LocalSoftwareKeyboardController.current
                         LaunchedEffect(Unit) {
                             searchFieldFocus.requestFocus()
                             inputMethod?.show()
+                        }
+                        // With predictive back (target 36) an open IME takes Back through its own callback
+                        // before the window's, so the first Back only hid the keyboard bar. An overlay
+                        // callback on the search window, which holds the field, comes first.
+                        if (android.os.Build.VERSION.SDK_INT >= 33) {
+                            val searchView = LocalView.current
+                            DisposableEffect(searchView) {
+                                val dispatcher = searchView.findOnBackInvokedDispatcher()
+                                    ?: generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+                                        .filterIsInstance<android.app.Activity>().firstOrNull()?.onBackInvokedDispatcher
+                                val callback = android.window.OnBackInvokedCallback { closeSearch() }
+                                dispatcher?.registerOnBackInvokedCallback(
+                                    android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback
+                                )
+                                onDispose { dispatcher?.unregisterOnBackInvokedCallback(callback) }
+                            }
                         }
                         SettingsSearchField(
                             value = searchQuery,
@@ -386,16 +402,23 @@ internal fun PlektraSettingsHeader(
                                     if (event.type == KeyEventType.KeyUp) closeSearch()
                                     true
                                 }
+                                // Back reaches an IME first, which would only hide itself (and a
+                                // keyboard bar comes straight back); one Back closes the search.
+                                .onInterceptKeyBeforeSoftKeyboard { event ->
+                                    if (event.key != Key.Back) return@onInterceptKeyBeforeSoftKeyboard false
+                                    if (event.type == KeyEventType.KeyUp) closeSearch()
+                                    true
+                                }
                         )
                     } else {
                         titleBlock()
                     }
                 },
-                end = { if (!searching) pageActions() }
+                end = { if (!showSearchField) pageActions() }
             )
             if (bottom != null) {
                 Box(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                    if (searching) {
+                    if (showSearchField) {
                         // Keep the page's header height without placing its local controls in the search window.
                         androidx.compose.ui.layout.Layout(content = { Box { bottom() } },
                             modifier = Modifier.clearAndSetSemantics {}) { measurables, constraints ->
@@ -447,18 +470,22 @@ internal fun SettingsSectionDivider(
     val accentColor = if (level == SettingsHeadingLevel.SUBSECTION) {
         SettingsColors.supportingText()
     } else {
-        SettingsColors.accent(accentRole)
+        SettingsColors.heading()
     }
     val lineColor = SettingsColors.sectionDivider().copy(alpha = 0.72f)
     val sectionIndex = LocalSettingsSectionIndex.current
+    val registration = if (sectionIndex != null && level == SettingsHeadingLevel.SECTION) {
+        val id = remember { Any() }
+        DisposableEffect(sectionIndex, id) {
+            onDispose { sectionIndex.remove(id) }
+        }
+        Modifier.onPlaced { sectionIndex.onSection(id, label, it) }
+    } else Modifier
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (sectionIndex != null) Modifier.onPlaced { sectionIndex.onSection(label, level, it) }
-                else Modifier
-            )
+            .then(registration)
             .then(
                 if (expandable) Modifier.clickable(role = Role.Button) { onExpandedChange!!(expanded != true) }
                 else Modifier
@@ -526,6 +553,7 @@ internal fun SettingsRow(
     iconPainter: Painter? = null,
     accentRole: SettingsAccentRole = SettingsAccentRole.PRIMARY,
     useIconBadge: Boolean = false,
+    busy: Boolean = false,
     enabled: Boolean = true,
     /** Refines the row above: no icon of its own, text aligned with that row's title. */
     dependent: Boolean = false,
@@ -547,11 +575,15 @@ internal fun SettingsRow(
         alwaysInlineDescription || info != null || it.length <= maxInline
     }
     val popupText = info ?: description?.takeIf { inlineDescription == null }
-    val titleColor = MaterialTheme.colorScheme.onSurface.let { if (enabled) it else SettingsColors.disabled(it) }
-    val supportColor = SettingsColors.supportingText().let { if (enabled) it else SettingsColors.disabled(it) }
-    val valueColor = SettingsColors.value().let { if (enabled) it else SettingsColors.disabled(it) }
-    val iconColor = SettingsColors.icon(accentRole).let { if (enabled) it else SettingsColors.disabled(it) }
-    val selectedBg = MaterialTheme.colorScheme.secondaryContainer
+    val (selectedBg, selectedFg) = SettingsColors.categoryColors(MaterialTheme.colorScheme, accentRole)
+    fun rowColor(normal: Color): Color {
+        val foreground = if (selected) selectedFg else normal
+        return if (enabled) foreground else SettingsColors.disabled(foreground)
+    }
+    val titleColor = rowColor(MaterialTheme.colorScheme.onSurface)
+    val supportColor = rowColor(SettingsColors.supportingText())
+    val valueColor = rowColor(SettingsColors.value())
+    val iconColor = rowColor(SettingsColors.icon(accentRole))
     val materialBg = if (selected) selectedBg else MaterialTheme.colorScheme.surfaceContainerLow
 
     val outerModifier = when (style) {
@@ -603,9 +635,10 @@ internal fun SettingsRow(
             val hasVectorOrPainter = icon != null || iconPainter != null
             when {
                 hasVectorOrPainter && style == AppSettingsStyle.MATERIAL && useIconBadge -> {
-                    val badgeBg = SettingsColors.iconContainer(accentRole)
-                        .let { if (enabled) it else it.copy(alpha = 0.38f) }
-                    val badgeFg = SettingsColors.onIconContainer(accentRole)
+                    // Reverse the pair so the badge remains visible on the selected row.
+                    val badgeBg = (if (selected) selectedFg else selectedBg)
+                        .let { if (enabled) it else SettingsColors.disabled(it) }
+                    val badgeFg = (if (selected) selectedBg else selectedFg)
                         .let { if (enabled) it else SettingsColors.disabled(it) }
                     Box(
                         modifier = Modifier
@@ -614,13 +647,16 @@ internal fun SettingsRow(
                             .background(badgeBg),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (icon != null) {
+                        if (busy) {
+                            androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = badgeFg, strokeWidth = 2.dp)
+                        } else if (icon != null) {
                             Icon(icon, contentDescription = null, tint = badgeFg, modifier = Modifier.size(20.dp))
                         } else if (iconPainter != null) {
                             Icon(iconPainter, contentDescription = null, tint = badgeFg, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
+                busy -> androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp), color = iconColor, strokeWidth = 2.dp)
                 icon != null -> Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(24.dp))
                 iconPainter != null -> Icon(iconPainter, contentDescription = null, tint = iconColor, modifier = Modifier.size(24.dp))
                 leading != null -> CompositionLocalProvider(LocalContentColor provides iconColor) { leading() }
@@ -651,7 +687,11 @@ internal fun SettingsRow(
             }
         }
         if (!popupText.isNullOrEmpty()) {
-            SettingsInfoButton(title = title, text = popupText)
+            SettingsInfoButton(
+                title = title,
+                text = popupText,
+                tint = if (selected) titleColor else SettingsColors.supportingText()
+            )
         }
         if (trailing != null) {
             CompositionLocalProvider(LocalContentColor provides supportColor) { trailing() }
@@ -671,6 +711,7 @@ internal fun SettingsNavigationRow(
     iconPainter: Painter? = null,
     accentRole: SettingsAccentRole = SettingsAccentRole.PRIMARY,
     useIconBadge: Boolean = false,
+    busy: Boolean = false,
     enabled: Boolean = true,
     dependent: Boolean = false,
     alwaysInlineDescription: Boolean = false,
@@ -689,6 +730,7 @@ internal fun SettingsNavigationRow(
         iconPainter = iconPainter,
         accentRole = accentRole,
         useIconBadge = useIconBadge,
+        busy = busy,
         leading = leading,
         enabled = enabled,
         dependent = dependent,
@@ -732,8 +774,13 @@ internal fun SettingsToggleRow(
         dependent = dependent,
         alwaysInlineDescription = alwaysInlineDescription,
         modifier = modifier
-            .settingRow(linkId)
-            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
+            // The same gesture detector must own taps and long presses for the link sheet.
+            .settingRow(linkId, if (enabled) ({ onCheckedChange(!checked) }) else null)
+            .semantics(mergeDescendants = true) {
+                role = Role.Switch
+                toggleableState = ToggleableState(checked)
+                if (!enabled) disabled()
+            },
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 extra?.invoke()
@@ -763,7 +810,7 @@ internal fun SettingsRadioChoice(
     val iconColor = (if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
         .let { if (enabled) it else SettingsColors.disabled(it) }
     val rowBg = when {
-        style == AppSettingsStyle.MATERIAL && selected -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        style == AppSettingsStyle.MATERIAL && selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
         style == AppSettingsStyle.MATERIAL -> MaterialTheme.colorScheme.surfaceContainerLow
         else -> Color.Transparent
     }
@@ -782,8 +829,12 @@ internal fun SettingsRadioChoice(
     Row(
         modifier = outer
             .then(modifier)
-            .settingRow(linkId)
-            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect)
+            .settingRow(linkId, onSelect.takeIf { enabled })
+            .semantics(mergeDescendants = true) {
+                role = Role.RadioButton
+                this.selected = selected
+                if (!enabled) disabled()
+            }
             .heightIn(min = 52.dp)
             .padding(
                 horizontal = if (style == AppSettingsStyle.MATERIAL) 12.dp else SettingsSpace.edge,
@@ -995,13 +1046,18 @@ internal fun SettingsValueText(value: String, modifier: Modifier = Modifier, ena
 
 /** Shared info button opening [SettingsInfoDialog] with the full setting explanation. */
 @Composable
-internal fun SettingsInfoButton(title: String, text: String, modifier: Modifier = Modifier) {
+internal fun SettingsInfoButton(
+    title: String,
+    text: String,
+    modifier: Modifier = Modifier,
+    tint: Color = SettingsColors.supportingText()
+) {
     var open by rememberSaveable(key = "settings-info:$title") { mutableStateOf(false) }
     IconButton(onClick = { open = true }, modifier = modifier) {
         Icon(
             Icons.Outlined.Info,
             contentDescription = stringResource(R.string.settings_info_content_description, title),
-            tint = SettingsColors.supportingText()
+            tint = tint
         )
     }
     if (open) SettingsInfoDialog(title = title, text = text, onDismiss = { open = false })

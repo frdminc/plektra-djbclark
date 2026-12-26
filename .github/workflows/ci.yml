@@ -14,8 +14,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  android:
+  preflight:
     runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.paths.outputs.android }}
+      release: ${{ steps.paths.outputs.release }}
+      full: ${{ steps.paths.outputs.full }}
+      v3_models: ${{ steps.paths.outputs.v3_models }}
+      shards: ${{ steps.paths.outputs.shards }}
+      lm_catalog_hash: ${{ steps.lm.outputs.hash }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,81 +35,115 @@ jobs:
         id: paths
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT: ${{ github.event_name }}
         run: |
           base="$BASE"
           if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
             base=$(git rev-list --max-parents=0 HEAD | head -n 1)
           fi
-          python3 scripts/ci-paths.py "$base" >> "$GITHUB_OUTPUT"
+          python3 scripts/ci-paths.py "$base" --event "$EVENT" >> "$GITHUB_OUTPUT"
+      - name: Hash public v3 LM catalog
+        id: lm
+        run: echo "hash=$(python3 scripts/ci-lm-bundles.py --catalog-hash)" >> "$GITHUB_OUTPUT"
+
+  unit-tests:
+    name: Tests / ${{ matrix.shard.name }}
+    needs: [preflight]
+    if: needs.preflight.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.preflight.outputs.android == 'true' && needs.preflight.outputs.shards || '[{"name":"skip"}]') }}
+    env:
+      # AgeEncryptorTest fails instead of skipping when the reference age CLI is missing.
+      PLEKTRA_REQUIRE_AGE_CLI: "true"
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
-        if: steps.paths.outputs.android == 'true'
         with:
           distribution: temurin
           java-version: "17"
-          cache: gradle
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: ./.github/actions/setup-age
+        if: ${{ matrix.shard.needs_age }}
+      - name: Cache public v3 LM bundles
+        if: ${{ matrix.shard.v3_models }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/plektra/lm-bundles
+          key: plektra-lm-bundles-${{ needs.preflight.outputs.lm_catalog_hash }}
+      - name: Verify or fetch public v3 LM bundles
+        if: ${{ matrix.shard.v3_models }}
+        run: |
+          bundles=$(python3 scripts/ci-lm-bundles.py)
+          echo "PLEKTRA_LM_BUNDLES_DIR=$bundles" >> "$GITHUB_ENV"
+      - name: Run shard unit tests
+        run: |
+          args=(--topics "${{ matrix.shard.topics }}" --report-name "${{ matrix.shard.name }}" --gradle-arg=--build-cache)
+          if [ "${{ matrix.shard.v3_models }}" = "true" ]; then
+            args+=(--require-v3-models)
+          fi
+          python3 scripts/ci-tests.py run "${args[@]}"
+      - name: Upload test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test-reports-${{ matrix.shard.name }}
+          path: |
+            app/build/ci-reports
+
+  lint:
+    needs: [preflight]
+    if: needs.preflight.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
       - name: Check generated variant contracts
-        if: steps.paths.outputs.android == 'true'
         run: python3 scripts/ci-variants.py
       - name: Check F-Droid generated contracts
-        if: steps.paths.outputs.android == 'true'
         run: python3 scripts/ci-variants.py --fdroid
-      - name: Compile Stable Debug and unit tests once
-        id: compile
-        if: steps.paths.outputs.android == 'true'
-        run: ./gradlew :app:compileStableDebugUnitTestSources --console=plain --max-workers=2
-      - name: Tests / app-distribution
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: python3 scripts/ci-tests.py run --topic app-distribution
-      - name: Tests / data-backup
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: python3 scripts/ci-tests.py run --topic data-backup
-      - name: Tests / devices-layouts
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: python3 scripts/ci-tests.py run --topic devices-layouts
-      - name: Tests / editing
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: python3 scripts/ci-tests.py run --topic editing
-      - name: Tests / ime-integration
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: python3 scripts/ci-tests.py run --topic ime-integration
-      - name: Tests / keys-modifiers
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: python3 scripts/ci-tests.py run --topic keys-modifiers
-      - name: Tests / speech
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: python3 scripts/ci-tests.py run --topic speech
-      - name: Tests / suggestions
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: python3 scripts/ci-tests.py run --topic suggestions
-      - name: Tests / ui-settings
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: python3 scripts/ci-tests.py run --topic ui-settings
-      - name: Tests / unsorted (Aufräumbedarf)
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: python3 scripts/ci-tests.py run --topic unsorted
       - name: Analyze representative lint
         id: lint
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: ./gradlew :app:lintStableDebug --console=plain --max-workers=2
+        run: ./gradlew :app:lintStableDebug --build-cache --console=plain --max-workers=2
       - name: Reject new lint errors
         if: ${{ !cancelled() && steps.lint.outcome == 'success' }}
         run: python3 scripts/check-lint.py app/build/reports/lint-results-stableDebug.xml
-      - name: Build representative minified release
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' && steps.paths.outputs.release == 'true' }}
-        run: ./gradlew :app:assembleStableRelease -PPLEKTRA_UNSIGNED_RELEASE_BUILD=true --console=plain --max-workers=2
-      - name: Upload reports
-        if: ${{ !cancelled() && steps.paths.outputs.android == 'true' }}
+      - name: Upload lint reports
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: android-reports
+          name: android-lint-reports
           path: |
-            app/build/ci-reports
             app/build/reports/lint-results-*.html
             app/build/reports/lint-results-*.xml
 
+  release-build:
+    needs: [preflight]
+    if: needs.preflight.outputs.android == 'true' && needs.preflight.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build representative minified release
+        run: ./gradlew :app:assembleStableRelease -PPLEKTRA_UNSIGNED_RELEASE_BUILD=true --build-cache --console=plain --max-workers=2
+      - name: Check native ELF and APK alignment
+        run: python3 scripts/check-apk-native-alignment.py app/build/outputs/apk/stable/release/app-stable-release-unsigned.apk
+      - name: Verify ONNX JNI constructors after R8
+        run: python3 scripts/ci-onnx-jni.py --apkanalyzer "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" app/build/outputs/apk/stable/release/app-stable-release-unsigned.apk
+
   gradle-checks:
     if: always()
-    needs: [android]
+    needs: [preflight, unit-tests, lint, release-build]
     runs-on: ubuntu-latest
     steps:
       - name: Require every check to pass
@@ -112,7 +153,12 @@ jobs:
           python3 - <<'PY'
           import json, os
           results = json.loads(os.environ['RESULTS'])
-          failed = [name for name, job in results.items() if job['result'] != 'success']
+          if results['preflight']['result'] != 'success':
+              raise SystemExit(f"Preflight failed: {results['preflight']['result']}")
+          failed = [
+              name for name, job in results.items()
+              if job['result'] not in ('success', 'skipped')
+          ]
           if failed:
               raise SystemExit('Failed or incomplete checks: ' + ', '.join(failed))
           PY

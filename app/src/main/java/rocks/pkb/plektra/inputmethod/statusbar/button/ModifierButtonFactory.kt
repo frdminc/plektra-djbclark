@@ -58,8 +58,12 @@ internal class ModifierIconsDrawable(context: Context, private val indicators: L
     private val icons = indicators.map { if (it.iconResId != 0) ContextCompat.getDrawable(context, it.iconResId)!!.mutate() else null }
     private val colors = IntArray(indicators.size)
     private val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = 10f * context.resources.displayMetrics.scaledDensity
-        typeface = android.graphics.Typeface.DEFAULT_BOLD
+        textSize = android.util.TypedValue.applyDimension(
+            android.util.TypedValue.COMPLEX_UNIT_SP,
+            10f,
+            context.resources.displayMetrics
+        )
+        rocks.pkb.plektra.ui.theme.PlektraFonts.apply(this, context, rocks.pkb.plektra.ui.theme.PlektraFonts.Weight.BOLD)
         textAlign = android.graphics.Paint.Align.CENTER
     }
     override fun getIntrinsicWidth() = indicators.size * size + (indicators.size - 1).coerceAtLeast(0) * gap

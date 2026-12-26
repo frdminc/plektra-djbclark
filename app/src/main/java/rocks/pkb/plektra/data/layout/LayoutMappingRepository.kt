@@ -44,6 +44,10 @@ object LayoutMappingRepository {
     private var currentLayout: Map<Int, LayoutMapping> = defaultLayout
     private var altMappings: Map<Int, String> = emptyMap()
 
+    @Volatile
+    internal var layoutRevision: Long = 0L
+        private set
+
     var supportsAutoCapitalization: Boolean = true
         private set
 
@@ -60,10 +64,9 @@ object LayoutMappingRepository {
 
     fun setLayout(layout: Map<Int, LayoutMapping>) {
         currentLayout = layout
-        altMappings = layout.mapNotNull { (keyCode, mapping) ->
-            mapping.alt?.let { keyCode to it }
-        }.toMap()
+        altMappings = altMappingsOf(layout)
         supportsAutoCapitalization = supportsAutoCapitalization(layout)
+        layoutRevision++
     }
 
     /**
@@ -85,6 +88,13 @@ object LayoutMappingRepository {
 
     fun applyAltMappings(baseMappings: Map<Int, String>): Map<Int, String> =
         if (altMappings.isEmpty()) baseMappings else baseMappings + altMappings
+
+    /** [baseMappings] overridden by the Alt texts that [layout] defines itself. */
+    fun applyAltMappings(baseMappings: Map<Int, String>, layout: Map<Int, LayoutMapping>): Map<Int, String> =
+        if (layout === currentLayout) applyAltMappings(baseMappings) else baseMappings + altMappingsOf(layout)
+
+    private fun altMappingsOf(layout: Map<Int, LayoutMapping>): Map<Int, String> =
+        layout.mapNotNull { (keyCode, mapping) -> mapping.alt?.let { keyCode to it } }.toMap()
 
     fun resolveText(
         mapping: LayoutMapping,

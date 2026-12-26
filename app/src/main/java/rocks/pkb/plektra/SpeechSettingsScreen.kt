@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.*
@@ -152,6 +153,11 @@ fun SpeechSettingsScreen(modifier: Modifier = Modifier, onBack: () -> Unit) {
                     }
                 }
             }
+            for (purpose in listOf(ConsentPurpose.OPENAI, ConsentPurpose.OPENROUTER)) {
+                if (purpose == ConsentPurpose.forSpeech(provider) || purpose.granted(context)) {
+                    key(purpose) { ConsentRow(purpose, purpose.speechLink()) }
+                }
+            }
             SpeechCard {
             if (provider.isCloud) {
                 SpeechSettingRow(stringResource(R.string.speech_model_title), selectedModel.name, Icons.Default.Memory,
@@ -244,7 +250,7 @@ fun SpeechSettingsScreen(modifier: Modifier = Modifier, onBack: () -> Unit) {
                         Text(stringResource(R.string.speech_zdr_compact), Modifier.weight(1f),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         IconButton(onClick = { uriHandler.openUri("https://openrouter.ai/docs/guides/features/zdr") }) {
-                            Icon(Icons.Default.OpenInNew, stringResource(R.string.speech_zdr_docs))
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, stringResource(R.string.speech_zdr_docs))
                         }
                     }
                 }
@@ -348,6 +354,7 @@ private fun SpeechCredentialEditor(provider: SpeechProvider, client: SpeechApiCl
     var message by remember { mutableStateOf<String?>(null) }
     var keyVisible by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().settingRow("speech.credentials").padding(horizontal = 16.dp)) {
+        Text(stringResource(R.string.speech_key_storage), style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(value = newKey, onValueChange = { newKey = it; message = null }, enabled = !busy,
             label = { Text(stringResource(R.string.speech_provider_key, if (provider == SpeechProvider.OPENROUTER) "OpenRouter" else "OpenAI")) },
             placeholder = { Text(stringResource(R.string.speech_key_placeholder)) }, singleLine = true,

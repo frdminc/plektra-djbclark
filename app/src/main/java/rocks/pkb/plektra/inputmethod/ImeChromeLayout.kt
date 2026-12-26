@@ -1,6 +1,7 @@
 package rocks.pkb.plektra.inputmethod
 
 import android.content.Context
+import android.content.res.Configuration
 import android.animation.ValueAnimator
 import android.graphics.Color
 import android.graphics.Canvas
@@ -24,8 +25,11 @@ import kotlinx.coroutines.launch
 import rocks.pkb.plektra.R
 import rocks.pkb.plektra.inputmethod.ui.LedStatusView
 
-internal class ImeChromeLayout(context: Context) : LinearLayout(context) {
-    val geometry = KeyboardBarGeometry(context)
+internal class ImeChromeLayout(context: Context) : LinearLayout(context), rocks.pkb.plektra.inputmethod.bar.BarChrome {
+    override val geometry = KeyboardBarGeometry(context)
+    override val contentBottom: Int get() = (height - paddingBottom).coerceAtLeast(0)
+    /** The contour bar mode of this chrome; see `inputmethod/bar/ContourShell.kt`. */
+    val contourShell = rocks.pkb.plektra.inputmethod.bar.ContourShell(this, geometry)
     var ledOnlyReservedHeightPx: Int? = null
         set(value) {
             if (field == value) return
@@ -46,6 +50,7 @@ internal class ImeChromeLayout(context: Context) : LinearLayout(context) {
     private var animatedHeight: Int? = null
     private var heightAnimator: ValueAnimator? = null
     private val calibrationPreviewListener: () -> Unit = {
+        // The contour bar reads the calibration (preview included) when it rebuilds after layout.
         geometry.refreshSettings(forceCalibration = true)
         applyBottomCornerClip()
         requestLayout()
@@ -109,8 +114,8 @@ internal class ImeChromeLayout(context: Context) : LinearLayout(context) {
             super.draw(canvas)
             return
         }
-        val path = geometry.displayPathRef(width.toFloat(), height.toFloat()) ?: return
-        val bottomContour = geometry.bottomContourPathRef(width.toFloat(), height.toFloat()) ?: return
+        val path = geometry.displayPathRef(width.toFloat(), contentBottom.toFloat()) ?: return
+        val bottomContour = geometry.bottomContourPathRef(width.toFloat(), contentBottom.toFloat()) ?: return
         cornerFillPaint.color = bottomFillColors.first
         cornerFillPaint.style = Paint.Style.STROKE
         cornerFillPaint.strokeWidth = 2f * resources.displayMetrics.density
@@ -202,6 +207,7 @@ internal class ImeChromeLayout(context: Context) : LinearLayout(context) {
         nestedRow = null
         val radii = bottomCornerRadiiPx ?: return
         if (expandedSurfaceView?.visibility == View.VISIBLE && indicatorView?.visibility == View.VISIBLE) {
+            if (!contourIntegratedIndicators) return
             val density = resources.displayMetrics.density
             val radius = maxOf(radii.first, radii.second)
             val ledHeight = radius + density.toInt()
@@ -256,13 +262,14 @@ internal class ImeChromeLayout(context: Context) : LinearLayout(context) {
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
         if (softwareKeyboardModeActive && animatedHeight != null) {
-            val contentBottom = (0 until childCount).map { getChildAt(it) }
+            val childrenBottom = (0 until childCount).map { getChildAt(it) }
                 .filter { it.visibility != View.GONE }.maxOfOrNull { it.bottom } ?: height
-            val offset = height - paddingBottom - contentBottom
+            val offset = contentBottom - childrenBottom
             for (index in 0 until childCount) getChildAt(index).offsetTopAndBottom(offset)
         }
         updateLedConstraintTop()
         rocks.pkb.plektra.inputmethod.statusbar.KeyboardBarRowGeometry.updateRows(this)
+        contourShell.afterLayout()
         val row = nestedRow as? ViewGroup
         if (row == null) return
         val originalContentHeight = row.height
@@ -278,7 +285,12 @@ internal class ImeChromeLayout(context: Context) : LinearLayout(context) {
             // Fill the space up to the row's original top instead of translating
             // a short row downward and exposing an empty band above it.
             fun extendContent(view: View) {
-                val oldTop = if (view === row || contourIntegratedIndicators) view.top else 0
+                // A full-height child starts at its parent's content top. Its own top can lag behind:
+                // a centred child, such as a Slim button group, is re-centred in the already
+                // extended row on the next pass and would otherwise keep that lower top, so the
+                // shared row's buttons ended lower than its suggestion tiles.
+                val oldTop = if (view === row) view.top
+                    else (view.parent as View).paddingTop + ((view.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin ?: 0)
                 val oldLeft = view.left
                 val oldWidth = view.width
                 val oldHeight = view.height
@@ -330,7 +342,14 @@ internal class ImeChromeLayout(context: Context) : LinearLayout(context) {
         geometry.ledRowRadius = row?.radius ?: 0f
         geometry.leftSurface = row?.left
         geometry.rightSurface = row?.right
-        geometry.prepare(width.toFloat(), height.toFloat())
+        // Where the content above the bottom row ends: the free band up to there lies above its keys.
+        geometry.ledContentAbove = top?.let { rowTop ->
+            (0 until childCount).map(::getChildAt).filter {
+                it !== indicatorView && it.visibility == View.VISIBLE && it.height > 0 && it.bottom <= rowTop
+            }.maxOfOrNull { it.bottom }?.toFloat()
+        } ?: 0f
+        val chromeBottom = contentBottom
+        geometry.prepare(width.toFloat(), chromeBottom.toFloat())
         if (!contourIntegratedIndicators || indicator == null) {
             onLedGeometryChanged?.invoke()
             return
@@ -339,18 +358,22 @@ internal class ImeChromeLayout(context: Context) : LinearLayout(context) {
             offsetDescendantRectToMyCoords(indicator, it)
         }
         val calibration = geometry.calibration
-        val arcTop = kotlin.math.floor(height -
+        val arcTop = kotlin.math.floor(chromeBottom -
             maxOf(bottomCornerRadiiPx?.first ?: 0, bottomCornerRadiiPx?.second ?: 0) * calibration.size +
             calibration.shiftYPx).toInt()
-        val targetTop = minOf(top ?: arcTop, arcTop)
-        val targetHeight = height - targetTop
+        // The halo of a lit rail fades out past the rail's upper end. The strip gives it that room in
+        // the free band above the row; the content above the row ends it, like a key in front of a light.
+        // The strip clips its rails to its top padding, which therefore lies above the halo as well.
+        val glowTop = geometry.ledGlowTop(width.toFloat(), chromeBottom.toFloat())
+            ?.let { kotlin.math.floor(maxOf(it, geometry.ledContentAbove) - geometry.ledTopPadding).toInt() }
+        val targetTop = minOf(top ?: arcTop, arcTop, glowTop ?: arcTop).coerceAtLeast(0)
+        val targetHeight = chromeBottom - targetTop
         if (targetHeight > 0 && (indicator.height != targetHeight || bounds.top != targetTop ||
-                bounds.bottom != height || indicator.width != width)) {
+                bounds.bottom != chromeBottom || indicator.width != width)) {
             val parentTop = bounds.top - indicator.top
             indicator.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(targetHeight, MeasureSpec.EXACTLY))
-            indicator.layout(indicator.left, targetTop - parentTop, indicator.left + width, height - parentTop)
-            bounds.top = targetTop
+            indicator.layout(indicator.left, targetTop - parentTop, indicator.left + width, chromeBottom - parentTop)
         }
         onLedGeometryChanged?.invoke()
     }
@@ -401,11 +424,25 @@ internal class ImeChromeLayout(context: Context) : LinearLayout(context) {
         gravity = android.view.Gravity.BOTTOM
     }
 
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        if (contourShell.engaged) contourShell.drawOver(canvas)
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         screenAwakeController.onTouchAction(event.actionMasked)
+        if (contourShell.engaged) contourShell.dispatchTouch(event)?.let { return it }
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            ledTouchActive = ledOnlyReservedHeightPx == null &&
-                geometry.ledsVisible && geometry.ledContains(width.toFloat(), height.toFloat(), event.x, event.y)
+            val chromeWidth = width.toFloat()
+            val chromeHeight = contentBottom.toFloat()
+            val contourLeds = ledOnlyReservedHeightPx == null && geometry.ledsVisible
+            ledTouchActive = contourLeds && geometry.ledTouchContains(chromeWidth, chromeHeight, event.x, event.y)
+            // Rails beside an outer key reach the key through the regular dispatch below,
+            // except beyond the display contour.
+            if (contourLeds && !ledTouchActive &&
+                geometry.ledBelongsToOuterKey(chromeWidth, chromeHeight, event.x, event.y) &&
+                !geometry.contains(chromeWidth, chromeHeight, event.x, event.y)
+            ) return false
         }
         if (ledTouchActive) {
             val indicator = indicatorView?.takeIf { it.visibility == View.VISIBLE } ?: return false
@@ -433,7 +470,7 @@ internal class ImeChromeLayout(context: Context) : LinearLayout(context) {
     // Extend the shape above the view so even a bar shorter than the display
     // radius follows the original arc, rather than shrinking it to fit the bar.
     private fun applyBottomCornerClip() {
-        geometry.prepare(width.toFloat(), height.toFloat())
+        geometry.prepare(width.toFloat(), contentBottom.toFloat())
         if (clipRevision == geometry.revision) return
         clipRevision = geometry.revision
         fun refresh(view: View) {
@@ -454,7 +491,7 @@ internal class ImeChromeLayout(context: Context) : LinearLayout(context) {
                 val left = radii!!.first.coerceIn(0, view.width / 2).toFloat()
                 val right = radii.second.coerceIn(0, view.width / 2).toFloat()
                 val path = rocks.pkb.plektra.T2eCornerGeometry.path(
-                    view.width.toFloat(), view.height.toFloat(), left, right,
+                    view.width.toFloat(), contentBottom.toFloat(), left, right,
                     geometry.calibration
                 )
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -483,12 +520,24 @@ internal class ImeChromeLayout(context: Context) : LinearLayout(context) {
         super.onDetachedFromWindow()
     }
 
+    /**
+     * Whether the applied theme's guides glow. It decides the guides' painted width, so a change lays
+     * the chrome out again; every measure hands it to the geometry and the contour shell, so painted
+     * width and colours come from the same theme.
+     */
+    var ledGlow = true
+        set(value) { if (field != value) { field = value; requestLayout() } }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         updateNestedStatusRow()
+        geometry.ledGlow = ledGlow
+        contourShell.ledGlow = ledGlow
+        val contourReach = contourShell.beforeMeasure()
         val surface = surfaceView
         if (!softwareKeyboardModeActive || surface == null || surface.visibility == View.GONE) {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-            val target = measuredHeight
+            // Gravity is BOTTOM here, so the extra height opens above the first row.
+            val target = measuredHeight + contourReach
             setMeasuredDimension(measuredWidth, animatedModeHeight(target))
             return
         }
@@ -515,7 +564,10 @@ internal class ImeChromeLayout(context: Context) : LinearLayout(context) {
         val desiredHeight = paddingTop + paddingBottom + totalChildHeight
         val windowHeightLimit = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) null
             else MeasureSpec.getSize(heightMeasureSpec)
-        val heightLimit = listOfNotNull(foldHeightLimitPx(), windowHeightLimit).minOrNull()
+        val heightLimit = listOfNotNull(
+            foldHeightLimitPx(), windowHeightLimit,
+            landscapeHeightLimitPx(desiredHeight - surface.measuredHeight)
+        ).minOrNull()
         val targetHeight = minOf(desiredHeight, heightLimit ?: desiredHeight)
         val measuredHeight = animatedModeHeight(targetHeight).let { minOf(it, heightLimit ?: it) }
         // Measure keys at their final size; animate the viewport instead of squeezing rows.
@@ -529,10 +581,28 @@ internal class ImeChromeLayout(context: Context) : LinearLayout(context) {
         setMeasuredDimension(measuredWidth, measuredHeight)
     }
 
+    private fun landscapeHeightLimitPx(fixedHeight: Int): Int? {
+        if (resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE) return null
+        val metrics = resources.displayMetrics
+        // Reserve room above the entire IME, including bars and caption. Use the display
+        // height so a shorter parent or a fold does not pay for the editor twice.
+        val displayHeight = metrics.heightPixels
+        if (displayHeight <= 0) return null
+        val preferred = displayHeight - (144 * metrics.density).toInt()
+        // On short screens trade some editor space for four rows of about 40 dp,
+        // a smaller number row and their gaps. Keep at least 96 dp above the IME where possible.
+        val comfortable = fixedHeight + (224 * metrics.density).toInt()
+        val maximum = displayHeight - kotlin.math.ceil(96 * metrics.density).toInt()
+        return maxOf(preferred, comfortable).coerceAtMost(maxOf(fixedHeight, maximum))
+    }
+
     private fun animatedModeHeight(target: Int): Int {
         modeTransitionStartHeight?.let { start ->
             modeTransitionStartHeight = null
-            if (start != target && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            if (start != target &&
+                KeyboardMotionPolicy.animationsEnabled(context) &&
+                android.animation.ValueAnimator.areAnimatorsEnabled()
+            ) {
                 animatedHeight = start
                 heightAnimator = ValueAnimator.ofInt(start, target).apply {
                     duration = 180L

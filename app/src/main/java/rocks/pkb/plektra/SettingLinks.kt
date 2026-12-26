@@ -48,8 +48,11 @@ object SettingLinkIds {
     const val APP_APPEARANCE_THEME_MODE = "app_appearance.theme_mode"
     const val APP_APPEARANCE_DARK_SURFACE = "app_appearance.dark_surface"
     const val APP_APPEARANCE_DYNAMIC_COLOR = "app_appearance.dynamic_color"
+    const val APP_APPEARANCE_SMOKE_PALETTE = "app_appearance.smoke_palette"
+    const val APP_APPEARANCE_URBANIST_FONT = "app_appearance.urbanist_font"
     const val APP_APPEARANCE_SETTINGS_STYLE = "app_appearance.settings_style"
     const val APP_APPEARANCE_SETTINGS_FULLSCREEN = "app_appearance.settings_fullscreen"
+    const val APP_APPEARANCE_E_INK_MODE = "app_appearance.e_ink_mode"
 
     // Text input screen
     const val TEXT_INPUT_TEXT_EXPANSION = "text_input.text_expansion"
@@ -71,6 +74,7 @@ object SettingLinkIds {
     const val TEXT_INPUT_CLEAR_ALT_ON_SPACE = "text_input.clear_alt_on_space"
     const val TEXT_INPUT_AUTO_SHOW_KEYBOARD = "text_input.auto_show_keyboard"
     const val TEXT_INPUT_AUTO_SHOW_RESPECT_APP_VISIBILITY = "text_input.auto_show_respect_app_visibility"
+    const val TEXT_INPUT_SEARCH_BAR_WAITS = "text_input.search_bar_waits"
     const val TEXT_INPUT_EXPERIMENTAL_SMOOTH_CARET = "text_input.experimental_smooth_caret"
     const val TEXT_INPUT_ALT_CTRL_SPEECH_SHORTCUT = "text_input.alt_ctrl_speech_shortcut"
     const val TEXT_INPUT_SHIFT_BACKSPACE_DELETE = "text_input.shift_backspace_delete"
@@ -85,6 +89,7 @@ object SettingLinkIds {
     const val KEYBOARDS_DEVICES_TOGGLE_TOASTS = "keyboards_devices.toggle_toasts"
     const val KEYBOARDS_DEVICES_ON_SCREEN_KEYBOARD = "keyboards_devices.on_screen_keyboard"
     const val KEYBOARDS_DEVICES_BUILT_IN_KEYBOARDS = "keyboards_devices.built_in_keyboards"
+    const val KEYBOARDS_DEVICES_EXTERNAL_KEYBOARDS = "keyboards_devices.external_keyboards"
     const val KEYBOARDS_DEVICES_KEYBOARD_ACCESSORIES = "keyboards_devices.keyboard_accessories"
 
     // Auto-correction category screen
@@ -97,6 +102,7 @@ object SettingLinkIds {
     const val AUTO_CORRECTION_SUGGESTIONS = "auto_correction.suggestions"
     const val AUTO_CORRECTION_SUGGESTIONS_PERSONALIZATION = "auto_correction.suggestions_personalization"
     const val AUTO_CORRECTION_ADD_WORD_BUTTON = "auto_correction.add_word_button"
+    const val AUTO_CORRECTION_AUTO_LEARN_WORDS = "auto_correction.auto_learn_words"
     const val AUTO_CORRECTION_STARTER_WORDS = "auto_correction.starter_words"
     const val AUTO_CORRECTION_ACCENT_MATCHING = "auto_correction.accent_matching"
     const val AUTO_CORRECTION_KEYBOARD_PROXIMITY = "auto_correction.keyboard_proximity"
@@ -119,9 +125,17 @@ object SettingLinkIds {
     const val ACCESSIBILITY_BOUNCE_KEYS_BACKSPACE = "accessibility.bounce_keys_backspace"
     const val ACCESSIBILITY_OVERLAPPING_KEYS = "accessibility.overlapping_keys"
 
+    const val LANGUAGE_MODELS = "language.models"
+    const val DEVICE_SYM_LAYER = "hardware.device_sym_layer"
+    const val SYM_AUTO_CLOSE = "sym.auto_close"
+    const val SYM_AUTO_CLOSE_TOUCH = "sym.auto_close_touch"
+    const val NAV_MODE_ENABLED = "nav_mode.enabled"
+    const val NAV_MODE_CTRL_HOLD = "nav_mode.ctrl_hold"
+    const val NAV_MODE_LAYOUT_AWARE_CTRL_SHORTCUTS = "nav_mode.layout_aware_ctrl_shortcuts"
+
     // Advanced screen
     const val ADVANCED_TRACKPAD_GESTURES = "advanced.trackpad_gestures"
-    const val ADVANCED_BACKUP = "advanced.backup"
+    const val BACKUP_EXPORT = "backup.export"
     const val ADVANCED_RESTORE = "advanced.restore"
     const val ADVANCED_RESET_ALL = "advanced.reset_all"
     const val ADVANCED_SWIPE_INCREMENTAL_THRESHOLD = "advanced.swipe_incremental_threshold"
@@ -167,8 +181,19 @@ object SettingLinkIds {
     const val MODIFIERS_ALT_LATCH_STAYS_ON_SPACE = "modifiers.alt_latch_stays_on_space"
     const val MODIFIERS_CTRL_TAP_LATCHES = "modifiers.ctrl_tap_latches"
     const val MODIFIERS_CTRL_LATCH_STAYS_ON_SPACE = "modifiers.ctrl_latch_stays_on_space"
+    const val MODIFIERS_SMART_ALT_OFF = "modifiers.smart_alt_off"
+    const val MODIFIERS_SMART_CTRL_OFF = "modifiers.smart_ctrl_off"
     // Custom input styles screen
     const val CUSTOM_INPUT_STYLES_LAYOUT_MODE = "custom_input_styles.layout_mode"
+    const val EXTERNAL_KEYBOARD_TEST = "custom_input_styles.keyboard_mode_test"
+    const val MAC_SHORTCUTS = "custom_input_styles.mac_shortcuts"
+    const val NATIVE_MAC_APPS = "external_keyboards.native_mac_apps"
+    const val EXTERNAL_LAYOUT_SHORTCUTS = "external_keyboards.layout_shortcuts"
+    const val MAC_COMMAND_ACCESS = "custom_input_styles.mac_command_access"
+    const val QUICK_LAUNCHER_META_SHORTCUTS = "quick_launcher.meta_shortcuts"
+    const val QUICK_LAUNCHER_META_IN_TEXT_FIELDS = "quick_launcher.meta_in_text_fields"
+    const val QUICK_LAUNCHER_META_SPACE = "quick_launcher.meta_space"
+    const val QUICK_LAUNCHER_META_TAP = "quick_launcher.meta_tap"
     const val CUSTOM_INPUT_STYLES_ALT_SHIFT_LAYOUT_SWITCH =
         "custom_input_styles.alt_shift_layout_switch"
     const val CUSTOM_INPUT_STYLES_ALT_ENTER_LAYOUT_SWITCH =
@@ -181,6 +206,14 @@ object SettingLinkIds {
     const val ABOUT_SUPPORT_KO_FI = "about.support_ko_fi"
     const val ABOUT_SUPPORT_OPEN_COLLECTIVE = "about.support_open_collective"
     const val ABOUT_PLEKTRA_GITHUB = "about.plektra_github"
+    const val ABOUT_PERMISSIONS = "about.permissions"
+    const val LAUNCHER_FILTER = "quick_launcher.key_filter"
+    const val CLICKS_BLUETOOTH = "clicks.bluetooth"
+    const val NOTIFICATIONS = "advanced.notifications"
+    const val OPENAI_AUDIO = "speech.openai_audio"
+    const val ROUTER_AUDIO = "speech.openrouter_audio"
+    const val ABOUT_PRIVACY = "about.privacy"
+    const val CLICKS_KEY_FILTER = "clicks.buttons.key_filter"
 
     // Keyboard theme editor (customization sub-screen): behaviour toggles and
     // the aggregated LED colors. Individual color picker fields stay
@@ -224,7 +257,9 @@ data class SettingRoute(
     val keyboardThemeTarget: SettingsManager.KeyboardThemeTarget? = null,
     val keyboardThemeTab: KeyboardThemeEditorTab? = null,
     val keyboardsDevicesDestination: KeyboardsDevicesDestination = KeyboardsDevicesDestination.Main,
-    val symCustomization: Boolean = false
+    val symCustomization: Boolean = false,
+    val childPages: Map<String, String> = emptyMap(),
+    val languageModels: Boolean = false
 )
 
 enum class KeyboardThemeEditorTab {
@@ -239,7 +274,8 @@ enum class SettingAvailability {
     TextReplacementsEnabled,
     AutoReplaceEnabled,
     CtrlTapLatchesEnabled,
-    TrackpadShizukuProvider
+    TrackpadShizukuProvider,
+    SuggestionsPersonalizationEnabled
 }
 
 data class SettingEntry(
@@ -260,11 +296,13 @@ data class SettingEntry(
         SettingAvailability.TextReplacementsEnabled ->
             SettingsManager.getAutoCorrectEnabled(context)
         SettingAvailability.AutoReplaceEnabled ->
-            SettingsManager.getAutoReplaceOnSpaceEnter(context)
+            SettingsManager.isAutoReplaceOnSpaceEnterActive(context)
         SettingAvailability.CtrlTapLatchesEnabled ->
             SettingsManager.getCtrlTapLatches(context)
         SettingAvailability.TrackpadShizukuProvider ->
             SettingsManager.getTrackpadProvider(context) == SettingsManager.TRACKPAD_PROVIDER_SHIZUKU
+        SettingAvailability.SuggestionsPersonalizationEnabled ->
+            SettingsManager.getSuggestionsPersonalizationEnabled(context)
     }
 }
 
@@ -280,6 +318,9 @@ object SettingLinkRegistry {
     const val WEB_LINK_PATH_PREFIX = "/settings/"
     private val settingIdPattern = Regex("^[a-z0-9_]+(\\.[a-z0-9_]+)+$")
 
+    internal val trackpadPages = mapOf("advanced" to "TrackpadGestures")
+    private val sensitivityPages = trackpadPages + ("trackpad" to "sensitivity")
+
     private fun entry(
         id: String,
         titleRes: Int,
@@ -289,7 +330,8 @@ object SettingLinkRegistry {
         keyboardThemeTarget: SettingsManager.KeyboardThemeTarget? = null,
         keyboardThemeTab: KeyboardThemeEditorTab? = null,
         availability: SettingAvailability = SettingAvailability.Always,
-        unavailableFallbackId: String? = null
+        unavailableFallbackId: String? = null,
+        childPages: Map<String, String> = emptyMap()
     ) = SettingEntry(
         id = id,
         titleRes = titleRes,
@@ -298,7 +340,8 @@ object SettingLinkRegistry {
             destination = destination,
             customizationDestination = customizationDestination,
             keyboardThemeTarget = keyboardThemeTarget,
-            keyboardThemeTab = keyboardThemeTab
+            keyboardThemeTab = keyboardThemeTab,
+            childPages = childPages
         ),
         availability = availability,
         unavailableFallbackId = unavailableFallbackId
@@ -363,6 +406,18 @@ object SettingLinkRegistry {
             destination = SettingsDestination.AppAppearance
         ),
         entry(
+            SettingLinkIds.APP_APPEARANCE_SMOKE_PALETTE,
+            R.string.app_appearance_smoke_palette_title,
+            R.string.app_appearance_smoke_palette_description,
+            destination = SettingsDestination.AppAppearance
+        ),
+        entry(
+            SettingLinkIds.APP_APPEARANCE_URBANIST_FONT,
+            R.string.app_appearance_urbanist_font_title,
+            R.string.app_appearance_urbanist_font_description,
+            destination = SettingsDestination.AppAppearance
+        ),
+        entry(
             SettingLinkIds.APP_APPEARANCE_DYNAMIC_COLOR,
             R.string.app_appearance_dynamic_color_title,
             R.string.app_appearance_dynamic_color_description,
@@ -378,6 +433,12 @@ object SettingLinkRegistry {
             SettingLinkIds.APP_APPEARANCE_SETTINGS_FULLSCREEN,
             R.string.app_appearance_settings_fullscreen_title,
             R.string.app_appearance_settings_fullscreen_description,
+            destination = SettingsDestination.AppAppearance
+        ),
+        entry(
+            SettingLinkIds.APP_APPEARANCE_E_INK_MODE,
+            R.string.app_appearance_e_ink_mode_title,
+            R.string.app_appearance_e_ink_mode_description,
             destination = SettingsDestination.AppAppearance
         ),
         entry(
@@ -547,6 +608,14 @@ object SettingLinkRegistry {
             unavailableFallbackId = SettingLinkIds.TEXT_INPUT_AUTO_SHOW_KEYBOARD,
             availabilityCheck = { SettingsManager.getAutoShowKeyboard(it) }
         ),
+        SettingEntry(
+            id = SettingLinkIds.TEXT_INPUT_SEARCH_BAR_WAITS,
+            titleRes = R.string.search_bar_waits_title,
+            summaryRes = R.string.search_bar_waits_description,
+            route = SettingRoute(destination = SettingsDestination.TextInput),
+            unavailableFallbackId = SettingLinkIds.TEXT_INPUT_AUTO_SHOW_KEYBOARD,
+            availabilityCheck = { SettingsManager.getAutoShowKeyboard(it) }
+        ),
         entry(
             SettingLinkIds.TEXT_INPUT_EXPERIMENTAL_SMOOTH_CARET,
             R.string.experimental_smooth_caret_title,
@@ -607,6 +676,11 @@ object SettingLinkRegistry {
         entry(
             SettingLinkIds.KEYBOARDS_DEVICES_BUILT_IN_KEYBOARDS,
             R.string.built_in_keyboards_title,
+            destination = SettingsDestination.KeyboardsDevices
+        ),
+        entry(
+            SettingLinkIds.KEYBOARDS_DEVICES_EXTERNAL_KEYBOARDS,
+            R.string.external_keyboards_title,
             destination = SettingsDestination.KeyboardsDevices
         ),
         entry(
@@ -672,6 +746,15 @@ object SettingLinkRegistry {
             R.string.auto_correct_suggestions_personalization_title,
             R.string.auto_correct_suggestions_personalization_description,
             destination = SettingsDestination.AutoCorrection
+        ),
+        entry(
+            SettingLinkIds.AUTO_CORRECTION_AUTO_LEARN_WORDS,
+            R.string.auto_correct_auto_learn_title,
+            R.string.auto_correct_auto_learn_description,
+            destination = SettingsDestination.AutoCorrection,
+            // Learning needs personalization; until it is on, links lead to that switch.
+            availability = SettingAvailability.SuggestionsPersonalizationEnabled,
+            unavailableFallbackId = SettingLinkIds.AUTO_CORRECTION_SUGGESTIONS_PERSONALIZATION
         ),
         entry(
             SettingLinkIds.AUTO_CORRECTION_ADD_WORD_BUTTON,
@@ -770,7 +853,7 @@ object SettingLinkRegistry {
             destination = SettingsDestination.Advanced
         ),
         entry(
-            SettingLinkIds.ADVANCED_BACKUP,
+            SettingLinkIds.BACKUP_EXPORT,
             R.string.backup_now,
             R.string.backup_now_description,
             destination = SettingsDestination.Advanced
@@ -839,17 +922,20 @@ object SettingLinkRegistry {
             SettingLinkIds.TRACKPAD_GESTURES_ENABLED,
             R.string.trackpad_gestures_enabled_title,
             R.string.trackpad_gestures_enabled_description,
-            destination = SettingsDestination.Advanced
+            destination = SettingsDestination.Advanced,
+            childPages = trackpadPages
         ),
         entry(
             SettingLinkIds.TRACKPAD_PROVIDER,
             R.string.trackpad_provider_title,
-            destination = SettingsDestination.Advanced
+            destination = SettingsDestination.Advanced,
+            childPages = trackpadPages
         ),
         entry(
             SettingLinkIds.TRACKPAD_SHIZUKU_DEVICE,
             R.string.trackpad_shizuku_device_title,
             destination = SettingsDestination.Advanced,
+            childPages = trackpadPages,
             availability = SettingAvailability.TrackpadShizukuProvider,
             unavailableFallbackId = SettingLinkIds.TRACKPAD_PROVIDER
         ),
@@ -857,25 +943,29 @@ object SettingLinkRegistry {
             SettingLinkIds.TRACKPAD_SENSITIVITY,
             R.string.trackpad_sensitivity_title,
             R.string.trackpad_sensitivity_description,
-            destination = SettingsDestination.Advanced
+            destination = SettingsDestination.Advanced,
+            childPages = trackpadPages
         ),
         entry(
             SettingLinkIds.TRACKPAD_SUGGESTION_SWIPE_THRESHOLD,
             R.string.trackpad_suggestion_swipe_threshold_title,
             R.string.trackpad_suggestion_swipe_threshold_description,
-            destination = SettingsDestination.Advanced
+            destination = SettingsDestination.Advanced,
+            childPages = sensitivityPages
         ),
         entry(
             SettingLinkIds.TRACKPAD_DELETE_SWIPE_THRESHOLD,
             R.string.trackpad_delete_swipe_threshold_title,
             R.string.trackpad_delete_swipe_threshold_description,
-            destination = SettingsDestination.Advanced
+            destination = SettingsDestination.Advanced,
+            childPages = sensitivityPages
         ),
         entry(
             SettingLinkIds.TRACKPAD_DEBUG,
             R.string.trackpad_debug_title,
             R.string.trackpad_debug_description,
-            destination = SettingsDestination.Advanced
+            destination = SettingsDestination.Advanced,
+            childPages = trackpadPages
         ),
         // djb/screen-trackpad: hold a key and swipe anywhere on the screen to move the cursor
         entry(
@@ -1008,6 +1098,20 @@ object SettingLinkRegistry {
             availability = SettingAvailability.CtrlTapLatchesEnabled,
             unavailableFallbackId = SettingLinkIds.MODIFIERS_CTRL_TAP_LATCHES
         ),
+        entry(
+            SettingLinkIds.MODIFIERS_SMART_ALT_OFF,
+            R.string.smart_alt_off_title,
+            R.string.smart_alt_off_description,
+            destination = SettingsDestination.Modifiers
+        ),
+        entry(
+            SettingLinkIds.MODIFIERS_SMART_CTRL_OFF,
+            R.string.smart_ctrl_off_title,
+            R.string.smart_ctrl_off_description,
+            destination = SettingsDestination.Modifiers,
+            availability = SettingAvailability.CtrlTapLatchesEnabled,
+            unavailableFallbackId = SettingLinkIds.MODIFIERS_CTRL_TAP_LATCHES
+        ),
 
         entry(
             SettingLinkIds.CUSTOM_INPUT_STYLES_LAYOUT_MODE,
@@ -1068,10 +1172,18 @@ object SettingLinkRegistry {
             destination = SettingsDestination.About
         ),
 
+        entry(SettingLinkIds.ABOUT_PERMISSIONS, R.string.consent_overview,
+            R.string.consent_overview_summary, destination = SettingsDestination.About),
+        entry(
+            SettingLinkIds.ABOUT_PRIVACY,
+            R.string.about_privacy,
+            destination = SettingsDestination.About
+        ),
+
         // Keyboard theme editor (customization sub-screen)
         entry(
             SettingLinkIds.KEYBOARD_THEME_TOGGLE_SHOW_LEDS,
-            R.string.keyboard_theme_show_leds,
+            R.string.modifier_indicators_bottom_strip,
             destination = SettingsDestination.Customization,
             customizationDestination = SettingsActivity.CUSTOMIZATION_DESTINATION_STATUS_BAR_BUTTONS
         ),
@@ -1214,6 +1326,7 @@ object SettingLinkRegistry {
         SettingLinkIds.TITAN2_ELITE_TOOLS_NOTIFICATION_RING to R.string.kw_titan2_elite_tools_notification_ring,
         "status_bar.presentation" to R.string.kw_status_bar_presentation,
         "on_screen.key_hints" to R.string.kw_on_screen_key_hints,
+        SettingLinkIds.ABOUT_PERMISSIONS to R.string.kw_permissions,
         SettingLinkIds.MAIN_KEYBOARDS_DEVICES to R.string.kw_main_keyboards_devices,
         SettingLinkIds.MAIN_MODIFIERS to R.string.kw_main_modifiers,
         SettingLinkIds.MAIN_CUSTOM_INPUT_STYLES to R.string.kw_main_custom_input_styles,
@@ -1224,8 +1337,11 @@ object SettingLinkRegistry {
         SettingLinkIds.APP_APPEARANCE_THEME_MODE to R.string.kw_app_appearance_theme_mode,
         SettingLinkIds.APP_APPEARANCE_DARK_SURFACE to R.string.kw_app_appearance_dark_surface,
         SettingLinkIds.APP_APPEARANCE_DYNAMIC_COLOR to R.string.kw_app_appearance_dynamic_color,
+        SettingLinkIds.APP_APPEARANCE_SMOKE_PALETTE to R.string.kw_app_appearance_smoke_palette,
+        SettingLinkIds.APP_APPEARANCE_URBANIST_FONT to R.string.kw_app_appearance_urbanist_font,
         SettingLinkIds.APP_APPEARANCE_SETTINGS_STYLE to R.string.kw_app_appearance_settings_style,
         SettingLinkIds.APP_APPEARANCE_SETTINGS_FULLSCREEN to R.string.kw_app_appearance_settings_fullscreen,
+        SettingLinkIds.APP_APPEARANCE_E_INK_MODE to R.string.kw_app_appearance_e_ink_mode,
         SettingLinkIds.MAIN_APP_LANGUAGE to R.string.kw_main_app_language,
         SettingLinkIds.MAIN_CUSTOMIZATION to R.string.kw_main_customization,
         SettingLinkIds.MAIN_ADVANCED to R.string.kw_main_advanced,
@@ -1256,12 +1372,14 @@ object SettingLinkRegistry {
         SettingLinkIds.TEXT_INPUT_BACKSPACE_AT_START_DELETE to R.string.kw_text_input_backspace_start,
         SettingLinkIds.KEYBOARDS_DEVICES_ON_SCREEN_KEYBOARD to R.string.kw_keyboards_devices_on_screen,
         SettingLinkIds.KEYBOARDS_DEVICES_BUILT_IN_KEYBOARDS to R.string.kw_keyboards_devices_built_in,
+        SettingLinkIds.KEYBOARDS_DEVICES_EXTERNAL_KEYBOARDS to R.string.kw_keyboards_devices_external,
         SettingLinkIds.KEYBOARDS_DEVICES_KEYBOARD_ACCESSORIES to R.string.kw_keyboards_devices_accessories,
         SettingLinkIds.AUTO_CORRECTION_LANGUAGES to R.string.kw_auto_correction_languages,
         SettingLinkIds.AUTO_CORRECTION_SUGGESTIONS to R.string.kw_auto_correction_suggestions,
         SettingLinkIds.AUTO_CORRECTION_SUGGESTIONS_PERSONALIZATION to R.string.kw_auto_correction_suggestions_personalization,
         SettingLinkIds.AUTO_CORRECTION_STARTER_WORDS to R.string.kw_auto_correction_starter_words,
         SettingLinkIds.AUTO_CORRECTION_ADD_WORD_BUTTON to R.string.kw_auto_correction_add_word_button,
+        SettingLinkIds.AUTO_CORRECTION_AUTO_LEARN_WORDS to R.string.kw_auto_correction_auto_learn,
         SettingLinkIds.AUTO_CORRECTION_ACCENT_MATCHING to R.string.kw_auto_correction_accent_matching,
         SettingLinkIds.AUTO_CORRECTION_EXACT_TYPING to R.string.kw_auto_correction_exact_typing,
         SettingLinkIds.ACCESSIBILITY_SUGGESTIONS_DELAY to R.string.kw_accessibility_suggestions_delay,
@@ -1278,6 +1396,14 @@ object SettingLinkRegistry {
         SettingLinkIds.MODIFIERS_LONG_PRESS_CYCLE_END to R.string.kw_modifiers_long_press_cycle,
         SettingLinkIds.MODIFIERS_INDICATORS to R.string.kw_modifier_indicators,
         SettingLinkIds.CUSTOM_INPUT_STYLES_LAYOUT_MODE to R.string.kw_custom_input_styles_layout_mode,
+        SettingLinkIds.EXTERNAL_KEYBOARD_TEST to R.string.kw_mac_test,
+        SettingLinkIds.MAC_SHORTCUTS to R.string.kw_mac_shortcuts,
+        SettingLinkIds.NATIVE_MAC_APPS to R.string.kw_native_mac_apps,
+        SettingLinkIds.EXTERNAL_LAYOUT_SHORTCUTS to R.string.kw_external_layout_shortcuts,
+        SettingLinkIds.QUICK_LAUNCHER_META_SHORTCUTS to R.string.kw_quick_launcher_meta_shortcuts,
+        SettingLinkIds.QUICK_LAUNCHER_META_IN_TEXT_FIELDS to R.string.kw_quick_launcher_meta_in_text_fields,
+        SettingLinkIds.QUICK_LAUNCHER_META_SPACE to R.string.kw_quick_launcher_meta_space,
+        SettingLinkIds.QUICK_LAUNCHER_META_TAP to R.string.kw_quick_launcher_meta_tap,
         SettingLinkIds.ABOUT_SUPPORT_KO_FI to R.string.kw_about_support_ko_fi,
         SettingLinkIds.ABOUT_SUPPORT_OPEN_COLLECTIVE to R.string.kw_about_support_open_collective,
         SettingLinkIds.ABOUT_PLEKTRA_GITHUB to R.string.kw_about_plektra_github,
@@ -1293,14 +1419,17 @@ object SettingLinkRegistry {
         SettingLinkIds.MODIFIERS_INDICATOR_MENU_BAR to R.string.kw_indicator_menu_bar,
         SettingLinkIds.MODIFIERS_INDICATOR_STATUS_BAR to R.string.kw_indicator_status_bar,
         SettingLinkIds.MODIFIERS_CARET_BADGE to R.string.kw_caret_modifier_badge
+    ) + if (BuildConfig.ENABLE_ACCESSIBILITY_SERVICE) {
+        mapOf(SettingLinkIds.MAC_COMMAND_ACCESS to R.string.kw_mac_command_access)
+    } else emptyMap()
+
+    private val aliases = mapOf(
+        "advanced.backup" to SettingLinkIds.BACKUP_EXPORT,
+        "status_bar.slim_left" to "status_bar.presentation",
+        "status_bar.slim_right" to "status_bar.presentation"
     )
 
-    fun byId(id: String): SettingEntry? = entriesById[
-        when (id) {
-            "status_bar.slim_left", "status_bar.slim_right" -> "status_bar.presentation"
-            else -> id
-        }
-    ]
+    fun byId(id: String): SettingEntry? = entriesById[aliases[id] ?: id]
 
     /**
      * Returns an addressable row that is actually present for the current settings.
@@ -1310,12 +1439,12 @@ object SettingLinkRegistry {
         var candidate = entry
         val visited = mutableSetOf<String>()
         while (!candidate.isAvailable(context) && visited.add(candidate.id)) {
-            candidate = candidate.unavailableFallbackId?.let(entriesById::get) ?: return candidate
+            candidate = candidate.unavailableFallbackId?.let(::byId) ?: return candidate
         }
         return candidate
     }
 
-    fun buildLink(id: String): String = "https://$WEB_LINK_HOST$WEB_LINK_PATH_PREFIX$id"
+    fun buildLink(id: String): String = "https://$WEB_LINK_HOST$WEB_LINK_PATH_PREFIX${byId(id)?.id ?: id}"
 
     /**
      * Markdown link used for sharing. With [withDescription] the localized
@@ -1350,6 +1479,7 @@ object SettingLinkRegistry {
     val destinationTitles: Map<SettingsDestination, Int> = mapOf(
         SettingsDestination.Main to R.string.settings_title,
         SettingsDestination.KeyboardsDevices to R.string.keyboards_devices_title,
+        SettingsDestination.DeviceSymLayerEditor to R.string.device_sym_layer_title,
         SettingsDestination.TextInput to R.string.settings_category_text_input,
         SettingsDestination.SpeechRecognition to R.string.speech_settings_title,
         SettingsDestination.Accessibility to R.string.settings_category_accessibility,
@@ -1369,6 +1499,7 @@ object SettingLinkRegistry {
     val keyboardsDevicesSubtitles: Map<KeyboardsDevicesDestination, Int> = mapOf(
         KeyboardsDevicesDestination.OnScreen to R.string.on_screen_keyboard_title,
         KeyboardsDevicesDestination.BuiltIn to R.string.built_in_keyboards_title,
+        KeyboardsDevicesDestination.ExternalKeyboards to R.string.external_keyboards_title,
         KeyboardsDevicesDestination.PowerKeyboard to R.string.keyboard_accessories_title
     )
 
@@ -1405,6 +1536,10 @@ object SettingLinkRegistry {
     internal fun breadcrumbTitles(route: SettingRoute): List<Int> = buildList {
         add(R.string.settings_title)
         val sub = route.customizationDestination
+        if (route.destination == SettingsDestination.DeviceSymLayerEditor) {
+            add(R.string.keyboards_devices_title)
+            add(R.string.built_in_keyboards_title)
+        }
         if (route.destination == SettingsDestination.Customization &&
             customizationBreadcrumbParents.containsKey(sub)
         ) {
@@ -1412,6 +1547,10 @@ object SettingLinkRegistry {
         } else {
             destinationTitles[route.destination]?.let(::add)
         }
+        if (route.symCustomization) add(R.string.sym_customize_title)
+        if ("advanced" in route.childPages) add(R.string.trackpad_gestures_title)
+        if ("trackpad" in route.childPages) add(R.string.trackpad_sensitivity_title)
+        if ("text" in route.childPages) add(R.string.text_expansion_title)
         sub?.let(customizationSubtitles::get)?.let(::add)
         keyboardsDevicesSubtitles[route.keyboardsDevicesDestination]?.let(::add)
     }
@@ -1424,7 +1563,7 @@ object SettingLinkRegistry {
      * keywords.
      */
     fun search(context: Context, query: String): List<SettingEntry> {
-        val tokens = tokenizeForSearch(query)
+        val tokens = tokenizeForSearch(aliases[query.trim().lowercase()] ?: query)
         if (tokens.isEmpty()) return emptyList()
         data class Scored(val entry: SettingEntry, val score: Int, val sortKey: String)
 

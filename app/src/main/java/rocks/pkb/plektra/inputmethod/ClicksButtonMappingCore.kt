@@ -20,17 +20,19 @@ internal class ClicksButtonMappingCore {
         val activeModes: Map<SourceButton, SettingsManager.ClicksPowerButtonMode>,
         val directAction: ClicksButtonDirectAction?
     ) {
+        private fun SettingsManager.ClicksPowerButtonMode.replacesMeta() =
+            this != SettingsManager.ClicksPowerButtonMode.NATIVE &&
+                this != SettingsManager.ClicksPowerButtonMode.QUICK_LAUNCHER
+
         fun needsForwarding(): Boolean = activeModes.any { (source, mode) ->
-            (source == SourceButton.LAUNCHER_META && mode != SettingsManager.ClicksPowerButtonMode.NATIVE) ||
+            (source == SourceButton.LAUNCHER_META && mode.replacesMeta()) ||
                 mode == SettingsManager.ClicksPowerButtonMode.ALT ||
                 mode == SettingsManager.ClicksPowerButtonMode.SYM
         }
 
         fun remapMetaState(original: Int): Int {
             var result = original
-            if (activeModes[SourceButton.LAUNCHER_META]
-                ?.let { it != SettingsManager.ClicksPowerButtonMode.NATIVE } == true
-            ) {
+            if (activeModes[SourceButton.LAUNCHER_META]?.replacesMeta() == true) {
                 result = result and KeyEvent.META_META_MASK.inv()
             }
             if (activeModes.values.any { it == SettingsManager.ClicksPowerButtonMode.ALT }) {
@@ -45,6 +47,7 @@ internal class ClicksButtonMappingCore {
 
     private val activeModesByDevice =
         mutableMapOf<Int, MutableMap<SourceButton, SettingsManager.ClicksPowerButtonMode>>()
+    private val launcherTap = MetaTapTracker()
     private val lastDirectActionTimes = mutableMapOf<Pair<Int, SourceButton>, Long>()
 
     fun evaluate(event: KeyEvent, modes: Modes): Evaluation {
@@ -66,14 +69,19 @@ internal class ClicksButtonMappingCore {
         }
         val sourceMode = source?.let {
             when (event.action) {
-                KeyEvent.ACTION_DOWN -> deviceModes.getOrPut(it) { requireNotNull(configuredMode) }
-                KeyEvent.ACTION_UP -> deviceModes[it] ?: configuredMode
+                KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) {
+                    requireNotNull(configuredMode).also { mode -> deviceModes[it] = mode }
+                } else deviceModes[it] ?: SettingsManager.ClicksPowerButtonMode.NATIVE
+                KeyEvent.ACTION_UP -> deviceModes[it] ?: SettingsManager.ClicksPowerButtonMode.NATIVE
                 else -> configuredMode
             }
         }
         val activeModes = deviceModes.toMap()
+        val deferred = source == SourceButton.LAUNCHER_META &&
+            sourceMode == SettingsManager.ClicksPowerButtonMode.QUICK_LAUNCHER
+        val tapped = launcherTap.update(event, deferred)
         val directAction = sourceMode?.directActionOrNull()
-            ?.takeIf { event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 }
+            ?.takeIf { if (deferred) tapped else event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 }
             ?.takeUnless {
                 val actionKey = event.deviceId to requireNotNull(source)
                 val previous = lastDirectActionTimes[actionKey]
@@ -86,12 +94,20 @@ internal class ClicksButtonMappingCore {
         return Evaluation(source, sourceMode, activeModes, directAction)
     }
 
+    fun isHeld(mode: SettingsManager.ClicksPowerButtonMode): Boolean =
+        activeModesByDevice.values.any { mode in it.values }
+
+    fun heldModes(deviceId: Int): Set<SettingsManager.ClicksPowerButtonMode> =
+        activeModesByDevice[deviceId]?.values?.toSet().orEmpty()
+
     fun resetDevice(deviceId: Int) {
+        launcherTap.removeDevice(deviceId)
         activeModesByDevice.remove(deviceId)
         lastDirectActionTimes.keys.removeAll { it.first == deviceId }
     }
 
     fun reset() {
+        launcherTap.reset()
         activeModesByDevice.clear()
         lastDirectActionTimes.clear()
     }

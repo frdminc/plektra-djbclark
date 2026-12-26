@@ -1,22 +1,33 @@
-# Plektra Nightly · 26.11
+# Plektra Nightly · 26.12
 
-Changes since `26.10-nightly.25.221136Z`:
+Since the November Nightly, Plektra has gained eight offline language packs, automatic word learning and touch calibration based on your own typing. You can share files directly to Plektra or type with every on-screen keyboard surface hidden.
 
-- **Emoji, symbols and kaomoji:** new shared picker and search, skin-tone variants, expanded Unicode/CLDR data and bundled Noto emoji rendering. The full picker has its own stay-open setting. Narrow-window layouts, search height, hardware input and multi-character search have been improved.
-- **Uyghur input:** added layout and language support, with layout-aware hardware and software keys, Shift layers and multi-character letters. Long-press replacement preserves complete committed text.
-- **Keyboard modes and visibility:** phone keypads, a layout chooser and per-app visibility choices, including an option to never show the keyboard bar. Software-key secondary labels can be hidden. Hardware-keypad decisions respect app visibility and language shortcuts.
-- **Themes and compact bars:** photo backgrounds shared across keyboard surfaces, fallback colours when a photo is unavailable, and improved narrow-window labels and popups. Slim suggestions rows remain compact while keeping their controls usable.
-- **Typing fixes:** immediate sentence capitalization, manual Shift ownership, opening quotes and brackets, remapped autocorrection input, Alt Lock in calculator fields and optional SYM edit shortcuts. Beeper is included in experimental App Enter behaviour support.
-- **Settings, launcher and dictionaries:** clearer settings-search paths, better Quick Launcher selection and clipboard shortcuts, streamed custom dictionary imports and matching validation. Clipboard-history ownership and expiry scheduling have been hardened.
-- **Before the first unlock after restart:** Plektra can run with the saved layout and configured custom layouts, while dictionaries, clipboard history, text replacements and speech remain unavailable until unlock. A real Pixel 7a cold-boot check passed input-style cycling and continued input after unlock. On the Titan 2 Elite, Android still chose Kika and omitted Plektra from its locked-user IME list; that device limitation remains under investigation. See [Direct Boot behavior and verification](https://github.com/pkb-rocks/plektra/blob/direct-boot-ime/docs/direct-boot.md).
+**Update advice.** If you installed `26.12-nightly.09.233303Z`, update in place. We withdrew that build because the keyboard could stop while typing. The native prediction interface has been restored. You can also update directly from `26.11-nightly.15.214704Z`.
 
-## Known limitations
+## More useful suggestions as you switch languages
 
-- On the Pixel 7a, DE QWERTZ selected before unlock returned to an EN QWERTZ label afterwards. Input remained usable. Android's subtype selection and Plektra's stored layout are separate state; their exact transition remains under investigation. This Nightly retains the current layout carry-over behavior.
-- Titan 2 Elite input before the first unlock is not accepted by this release's device check. Q25 and Key2 hardware checks remain outstanding.
+[Download a language pack](https://pkb.rocks/settings/language.models) pairing English with German, French, Spanish, Italian, Dutch, Polish, Portuguese or Russian. Choose your dictionaries in the input style you use. Nightly enables model suggestions by default. Downloads are optional and predictions run on your device.
+
+Plektra checks other active dictionaries before correcting a word. Try completing a long German compound after an English word, or typing French after an apostrophe. Automatic dictionary corrections on Space or Enter remain opt-in.
+
+When you confirm an unfamiliar word three times, Plektra adds it to your personal dictionary locally. Choose five confirmations or turn learning off if you prefer. Deleted words stay out of automatic learning.
+
+## Practice on the keyboard you use
+
+[Typing practice](https://pkb.rocks/settings/advanced.typing_training) offers words, sentences, chats, names and codes in 19 languages. Track speed and accuracy with physical or on-screen keys. Optional touch calibration adapts each layout and screen size, keeping only adjustments that reduce errors on a separate set of taps.
+
+The direct Nightly includes weekly practice reminders. Sharing a training session is voluntary, encrypted and requires your consent on this installation.
+
+## More room and fewer interruptions
+
+- Use the one-line Slim bar or hide all keyboard surfaces while typing on physical keys. The bar keeps its height when suggestions run out, and Fn/Ctrl and Alt indicators stay clear of navigation controls.
+- Share text, pictures and files to Plektra through Android. Copy items individually, save several files to one folder or add pictures to the gallery. Use `{date}` and `{clipboard}` in snippets.
+- Try two-pane settings, dynamic colors or OLED black. Going back restores your search and scroll position. Rotating the screen preserves unfinished color edits.
+- On supported Titan 2 Elite firmware, Shizuku lets you keep the keyboard backlight on with the display.
+- Times like `12:30` and decimals like `3.14` stay together. Text selection in long fields, Enter after emoji and suggestions after cursor moves are more reliable.
 
 ## Installation
 
-Update the existing `rocks.pkb.plektra.nightly` installation to keep its data. Choose **Full** for Clicks launcher-button interception, or **No accessibility** to omit that service. Normal keyboard features and TalkBack remain available in both. The variants share a package and replace each other.
+The direct APKs require Android 10 or later on ARM64. Choose **Full** for the optional Clicks key filter, which needs consent in Plektra and activation in Android. **No accessibility** omits the service. Both use `rocks.pkb.plektra.nightly` and can coexist with Stable.
 
-See [getting started](https://github.com/pkb-rocks/plektra/blob/main/docs/getting-started.md) and [release channels](https://github.com/pkb-rocks/plektra/blob/main/docs/releasing.md).
+[Getting started](https://github.com/pkb-rocks/plektra/blob/main/docs/getting-started.md) · [Release channels](https://github.com/pkb-rocks/plektra/blob/main/docs/releasing.md)

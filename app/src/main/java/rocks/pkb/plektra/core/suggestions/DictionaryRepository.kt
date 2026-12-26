@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.SerializationException
 import java.io.File
+import rocks.pkb.plektra.core.initializeUserDefaultsFile
 import java.io.FileInputStream
 import java.io.InputStream
 import kotlin.math.pow
@@ -28,6 +29,8 @@ interface DictionaryRepository {
     suspend fun loadIfNeeded()
     suspend fun refreshUserEntries()
     fun addUserEntryQuick(word: String)
+    /** [autoLearned] marks a word that learning unknown words added, see [UserDictionaryStore.addWord]. */
+    fun addUserEntryQuick(word: String, autoLearned: Boolean) = addUserEntryQuick(word)
     fun removeUserEntry(word: String)
     fun markUsed(word: String)
     fun effectiveFrequency(entry: DictionaryEntry): Int
@@ -46,6 +49,13 @@ interface DictionaryRepository {
     fun symSpellLookup(term: String, maxSuggestions: Int): List<SymSpell.SuggestItem>
     fun symSpellLookup(term: String, maxSuggestions: Int, usePersonalization: Boolean): List<SymSpell.SuggestItem> =
         symSpellLookup(term, maxSuggestions)
+    fun symSpellLookupExtended(
+        term: String,
+        maxSuggestions: Int,
+        usePersonalization: Boolean = true,
+        includeSuffixIndex: Boolean = true,
+        maxEditDistance: Int = 2
+    ): List<SymSpell.SuggestItem> = symSpellLookup(term, maxSuggestions, usePersonalization)
     fun bestEntryForNormalized(normalized: String): DictionaryEntry?
     fun bestEntryForNormalized(normalized: String, usePersonalization: Boolean): DictionaryEntry? =
         bestEntryForNormalized(normalized)
@@ -230,7 +240,7 @@ class AndroidDictionaryRepository(
 
                 coroutineContext.ensureActive()
                 buildSymSpell()
-                
+
                 isReady = true
             } catch (ce: CancellationException) {
                 synchronized(this) { loadStarted = false }
@@ -288,8 +298,10 @@ class AndroidDictionaryRepository(
      * Lightweight add: updates persistent store, then merges a single USER entry
      * into the in-memory indices and SymSpell without rebuilding everything.
      */
-    override fun addUserEntryQuick(word: String) {
-        userDictionaryStore.addWord(context, word)
+    override fun addUserEntryQuick(word: String) = addUserEntryQuick(word, autoLearned = false)
+
+    override fun addUserEntryQuick(word: String, autoLearned: Boolean) {
+        userDictionaryStore.addWord(context, word, autoLearned)
         // Find latest frequency from snapshot; default to 1
         val freq = userDictionaryStore.getSnapshot()
             .firstOrNull { it.word.equals(word, ignoreCase = true) }
@@ -490,6 +502,32 @@ class AndroidDictionaryRepository(
         }
     }
 
+    override fun symSpellLookupExtended(
+        term: String,
+        maxSuggestions: Int,
+        usePersonalization: Boolean,
+        includeSuffixIndex: Boolean,
+        maxEditDistance: Int
+    ): List<SymSpell.SuggestItem> {
+        val engine = symSpell ?: return emptyList()
+        if (usePersonalization) {
+            return engine.lookup(
+                input = term,
+                maxSuggestions = maxSuggestions,
+                includeSuffixIndex = includeSuffixIndex && engine.hasLongWordIndex,
+                maxEditDistanceOverride = maxEditDistance
+            )
+        }
+        return engine.lookup(
+            input = term,
+            maxSuggestions = maxSuggestions,
+            includeSuffixIndex = includeSuffixIndex && engine.hasLongWordIndex,
+            maxEditDistanceOverride = maxEditDistance
+        ) { normalizedTerm ->
+            neutralizedTermFrequency(normalizedTerm)
+        }
+    }
+
     private fun neutralizedTermFrequency(normalizedTerm: String): Int {
         val entries = normalizedIndex[normalizedTerm] ?: return 0
         return entries.maxOfOrNull { effectiveFrequency(it, usePersonalization = false) } ?: 0
@@ -663,15 +701,10 @@ class AndroidDictionaryRepository(
         val fileName = "user_defaults.json"
         val file = context.getFileStreamPath(fileName)
         
-        // Ensure we have a local editable copy if asset exists
-        if (!file.exists()) {
-            try {
-                assets.open("common/dictionaries/$fileName").use { input ->
-                    file.outputStream().use { output -> input.copyTo(output) }
-                }
-            } catch (_: Exception) {
-                // No asset; leave file absent
-            }
+        try {
+            initializeUserDefaultsFile(file) { assets.open("common/dictionaries/$fileName") }
+        } catch (_: Exception) {
+            // Read from the asset below. A later load can retry the local copy.
         }
         
         return try {
@@ -750,13 +783,22 @@ class AndroidDictionaryRepository(
         sortCachesByEffectiveFrequency()
     }
 
+    internal val hasLongWordIndex: Boolean get() = symSpell?.hasLongWordIndex == true
+
     internal fun buildSymSpell() {
-        if (symSpellBuilt && symSpell != null) return
+        // Both initial loading and user dictionary refresh run off the input thread.
+        // Prepare the replacement before publishing it to interactive readers.
+        val existing = symSpell
+        if (symSpellBuilt && existing != null) {
+            if (baseLocale.usesCompoundIndex()) existing.prepareLongWordIndex()
+            return
+        }
         val engine = SymSpell(maxEditDistance = 2, prefixLength = cachePrefixLength)
         normalizedIndex.forEach { (normalized, entries) ->
             val best = entries.maxByOrNull { effectiveFrequency(it) } ?: return@forEach
             engine.addWord(normalized, effectiveFrequency(best))
         }
+        if (baseLocale.usesCompoundIndex()) engine.prepareLongWordIndex()
         symSpell = engine
         symSpellBuilt = true
     }

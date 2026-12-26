@@ -1,8 +1,10 @@
 package rocks.pkb.plektra.core
 
 import android.content.Context
+import android.text.InputType
 import android.view.View
 import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedText
 import android.view.inputmethod.ExtractedTextRequest
 import rocks.pkb.plektra.SettingsManager
@@ -31,7 +33,7 @@ class DeferredPunctuationSpaceTrackerTest {
             .clear()
             .commit()
         SettingsManager.setSpaceAfterPunctuation(context, "?!")
-        DeferredPunctuationSpaceTracker.clear()
+        DeferredPunctuationSpaceTracker.startField(null)
         inputConnection = FakeInputConnection(context)
     }
 
@@ -77,6 +79,137 @@ class DeferredPunctuationSpaceTrackerTest {
     }
 
     @Test
+    fun numbersTimesAndDecimalsStayTogether() {
+        SettingsManager.setSpaceAfterPunctuation(context, ",:.")
+
+        type("1,000 at 12:30 is 3.14")
+
+        assertEquals("1,000 at 12:30 is 3.14", inputConnection.text)
+    }
+
+    @Test
+    fun wordsAfterPunctuationStillGetTheirSpace() {
+        SettingsManager.setSpaceAfterPunctuation(context, ",:.")
+
+        type("Yes,no:5 items.Then 4,5")
+
+        assertEquals("Yes, no: 5 items. Then 4,5", inputConnection.text)
+    }
+
+    @Test
+    fun addressAndPasswordFieldsGetNoAutomaticSpaces() {
+        SettingsManager.setSpaceAfterPunctuation(context, ".:,!?")
+        for (variation in listOf(
+            InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_TEXT_VARIATION_URI,
+            InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        )) {
+            inputConnection = FakeInputConnection(context)
+            DeferredPunctuationSpaceTracker.startField(field(InputType.TYPE_CLASS_TEXT or variation))
+
+            type("me.you:pass!Word")
+
+            assertEquals("variation $variation", "me.you:pass!Word", inputConnection.text)
+        }
+    }
+
+    @Test
+    fun aSingleLineSignInFieldIsKnownByItsHint() {
+        SettingsManager.setSpaceAfterPunctuation(context, ".")
+        DeferredPunctuationSpaceTracker.startField(field(InputType.TYPE_CLASS_TEXT, hint = "Email or username"))
+
+        type("jane.doe")
+
+        assertEquals("jane.doe", inputConnection.text)
+    }
+
+    @Test
+    fun aNonAddressHintContainingAddressSubstringKeepsItsSpaces() {
+        SettingsManager.setSpaceAfterPunctuation(context, ".")
+        DeferredPunctuationSpaceTracker.startField(field(InputType.TYPE_CLASS_TEXT, hint = "Hourly notes"))
+
+        type("Hi.Thanks")
+
+        assertEquals("Hi. Thanks", inputConnection.text)
+    }
+
+    @Test
+    fun aMessageBodyHintedLikeAnAddressKeepsItsSpaces() {
+        SettingsManager.setSpaceAfterPunctuation(context, ".")
+        DeferredPunctuationSpaceTracker.startField(
+            field(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, hint = "Compose email")
+        )
+
+        type("Hi.Thanks")
+
+        assertEquals("Hi. Thanks", inputConnection.text)
+    }
+
+    @Test
+    fun aSingleLineFieldAboutAnEmailButNotAnAddressKeepsItsSpaces() {
+        SettingsManager.setSpaceAfterPunctuation(context, ".")
+        DeferredPunctuationSpaceTracker.startField(
+            field(InputType.TYPE_CLASS_TEXT, hint = "Email subject", name = "edit_text")
+        )
+
+        type("Hi.Thanks")
+
+        assertEquals("Hi. Thanks", inputConnection.text)
+    }
+
+    @Test
+    fun aSignInFieldIsKnownByItsSeparatedFieldName() {
+        SettingsManager.setSpaceAfterPunctuation(context, ".")
+        for (name in listOf("login_email", "user-name", "loginEmail", "edit_text_email")) {
+            inputConnection = FakeInputConnection(context)
+            DeferredPunctuationSpaceTracker.startField(field(InputType.TYPE_CLASS_TEXT, name = name))
+
+            type("jane.doe")
+
+            assertEquals("field $name", "jane.doe", inputConnection.text)
+        }
+    }
+
+    @Test
+    fun punctuationWithoutANumericRoleKeepsItsSpaceBeforeADigit() {
+        SettingsManager.setSpaceAfterPunctuation(context, "!?;")
+
+        type("Platz 1!2 Punkte?3 Tore;4 Spiele")
+
+        assertEquals("Platz 1! 2 Punkte? 3 Tore; 4 Spiele", inputConnection.text)
+    }
+
+    @Test
+    fun numericSeparatorsKeepNumbersTogether() {
+        SettingsManager.setSpaceAfterPunctuation(context, ".,:'/")
+
+        type("1'000 1/2 3.5")
+
+        assertEquals("1'000 1/2 3.5", inputConnection.text)
+    }
+
+    @Test
+    fun numberFieldsGetNoAutomaticSpacesAndTheNextTextFieldDoes() {
+        SettingsManager.setSpaceAfterPunctuation(context, ".")
+        DeferredPunctuationSpaceTracker.startField(field(InputType.TYPE_CLASS_NUMBER))
+        type("3.x")
+        assertEquals("3.x", inputConnection.text)
+
+        inputConnection = FakeInputConnection(context)
+        DeferredPunctuationSpaceTracker.startField(field(InputType.TYPE_CLASS_TEXT))
+        type("Hi.Thanks")
+        assertEquals("Hi. Thanks", inputConnection.text)
+    }
+
+    private fun field(inputType: Int, hint: String? = null, name: String? = null) = EditorInfo().apply {
+        this.inputType = inputType
+        hintText = hint
+        fieldName = name
+    }
+
+    private fun type(text: String) = text.forEach { commit(it.toString()) }
+
     fun staleCursorReportKeepsPendingSpace() {
         commit("a")
         commit("!")
@@ -257,6 +390,8 @@ class DeferredPunctuationSpaceTrackerTest {
             return true
         }
 
+        override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence =
+            buffer.substring(maxOf(0, buffer.length - n))
         override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText? {
             request?.let { requests += it }
             if (!extractedTextAvailable) return null

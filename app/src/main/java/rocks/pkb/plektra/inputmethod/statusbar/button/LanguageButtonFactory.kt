@@ -14,13 +14,14 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
-import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.InputMethodSubtype
+import rocks.pkb.plektra.inputmethod.DeviceSpecific
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import rocks.pkb.plektra.R
 import rocks.pkb.plektra.SettingsManager
 import rocks.pkb.plektra.data.layout.LayoutFileStore
+import rocks.pkb.plektra.inputmethod.KeyboardMotionPolicy
 import rocks.pkb.plektra.inputmethod.subtype.AdditionalSubtypeUtils
 import rocks.pkb.plektra.inputmethod.subtype.AdditionalSubtypeUtils.languageCode
 import rocks.pkb.plektra.inputmethod.subtype.AdditionalSubtypeUtils.localeString
@@ -60,7 +61,9 @@ class LanguageButtonFactory : StatusBarButtonFactory {
                 
                 // Disable button during switch to prevent multiple simultaneous switches
                 button.isEnabled = false
-                button.alpha = 0.5f
+                if (KeyboardMotionPolicy.decorativeRedrawsEnabled(context)) {
+                    button.alpha = 0.5f
+                }
                 
                 originalOnClick()
                 
@@ -107,6 +110,7 @@ class LanguageButtonFactory : StatusBarButtonFactory {
     
     private fun createButton(context: Context, size: Int): TextView {
         return TextView(context).apply {
+            rocks.pkb.plektra.ui.theme.PlektraFonts.apply(this)
             textSize = 14f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -128,8 +132,7 @@ class LanguageButtonFactory : StatusBarButtonFactory {
         }
 
         try {
-            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            val currentSubtype = imm.currentInputMethodSubtype
+            val currentSubtype = DeviceSpecific.renderSubtype(context)
             val languageCode = if (currentSubtype != null) {
                 currentSubtype.languageCode()?.uppercase() ?: "??"
             } else {

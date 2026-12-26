@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -13,6 +14,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -114,6 +116,7 @@ fun SettingsScreen(
     settingLinkRequest: SettingLinkRequest? = null,
     page: SettingsPage? = null,
     onOpenPage: ((SettingsPage) -> Unit)? = null,
+    mainScrollState: ScrollState? = null,
     onExit: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -122,7 +125,12 @@ fun SettingsScreen(
     var checkingForUpdates by remember { mutableStateOf(false) }
     val currentEntry = page ?: remember { context.settingsActivity().intent.settingsPage() }
     val currentDestination = currentEntry.destination
-    var highlightSettingId by rememberSaveable { mutableStateOf<String?>(null) }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    // Keep the highlight local to this visit so reopening the category preserves the scroll position.
+    var highlightSettingId by remember { mutableStateOf<String?>(null) }
+    var linkSerial by remember { mutableStateOf(0L) }
+    val request = settingLinkRequest ?: LocalDetailSettingLink.current?.takeIf { it.first == page }?.second
     var linkSheetEntry by remember { mutableStateOf<SettingEntry?>(null) }
 
     fun open(target: SettingsPage) {
@@ -146,27 +154,27 @@ fun SettingsScreen(
      */
     fun openSettingEntry(entry: SettingEntry) {
         linkSheetEntry = null
+        // Release the shared window focus even when the detail pane handles the link.
+        if (currentDestination == SettingsDestination.Main || request != null) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
         val visibleEntry = SettingLinkRegistry.visibleTarget(context, entry)
         val route = visibleEntry.route
-        if (route.symCustomization) {
-            context.startActivity(Intent(context, SymCustomizationActivity::class.java).apply {
-                putExtra(SymCustomizationActivity.EXTRA_SETTING_ID, visibleEntry.id)
-            })
-            return
-        }
-        val target = route.toSettingsPage()
-        if (currentEntry != target) {
-            context.startActivity(Intent(context, SettingsActivity::class.java).apply {
-                data = android.net.Uri.parse("plektra://setting/${visibleEntry.id}")
-            })
+        if (route.symCustomization || route.languageModels || currentEntry != route.toSettingsPage() ||
+            !context.settingsPageIntent().matchesSettingChildren(route)
+        ) {
+            openSettingEntryByLink(context, visibleEntry)
             return
         }
         highlightSettingId = visibleEntry.id
     }
 
     // Deep link (plektra://setting/<id>) arriving via intent or onNewIntent
-    LaunchedEffect(settingLinkRequest?.serial) {
-        val request = settingLinkRequest ?: return@LaunchedEffect
+    LaunchedEffect(request?.serial) {
+        if (request == null || !request.consume()) return@LaunchedEffect
+        linkSerial = request.serial
+        highlightSettingId = null
         val entry = SettingLinkRegistry.byId(request.id)
         if (entry == null) {
             Toast.makeText(context, R.string.settings_link_unavailable_toast, Toast.LENGTH_SHORT)
@@ -175,7 +183,7 @@ fun SettingsScreen(
             openSettingEntry(entry)
         }
     }
-    LaunchedEffect(highlightSettingId) {
+    LaunchedEffect(highlightSettingId, linkSerial) {
         if (highlightSettingId != null) {
             // Must outlast the blink sequence in settingRow (~1.65 s) so the
             // outline fades out gently after the last blink.
@@ -202,6 +210,7 @@ fun SettingsScreen(
 
     CompositionLocalProvider(
         LocalSettingHighlightId provides highlightSettingId,
+        LocalSettingLinkSerial provides linkSerial,
         LocalSettingLinkLongPress provides ({ id -> linkSheetEntry = SettingLinkRegistry.byId(id) }),
         LocalSettingEntryNavigator provides ::openSettingEntry
     ) {
@@ -209,15 +218,12 @@ fun SettingsScreen(
         when (entry.destination) {
             SettingsDestination.Main -> {
                 SettingsMainScreen(
+                    scrollState = mainScrollState ?: rememberScrollState(),
                     modifier = modifier,
                     context = context,
                     checkingForUpdates = checkingForUpdates,
                     onCheckingForUpdatesChange = { checkingForUpdates = it },
-                    onOpenSettingEntry = { target ->
-                        context.startActivity(Intent(context, SettingsActivity::class.java).apply {
-                            data = android.net.Uri.parse("plektra://setting/${target.id}")
-                        })
-                    },
+                    onOpenSettingEntry = ::openSettingEntry,
                     onModifiersClick = { navigateTo(SettingsDestination.Modifiers) },
                     onKeyboardsDevicesClick = { navigateTo(SettingsDestination.KeyboardsDevices) },
                     onTextInputClick = { navigateTo(SettingsDestination.TextInput) },
@@ -376,6 +382,7 @@ Intent(context, SymCustomizationActivity::class.java)
 
 @Composable
 private fun SettingsMainScreen(
+    scrollState: ScrollState,
     modifier: Modifier,
     context: Context,
     checkingForUpdates: Boolean,
@@ -404,21 +411,19 @@ private fun SettingsMainScreen(
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val appAppearancePreferences = rocks.pkb.plektra.ui.theme.rememberAppAppearancePreferences()
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val searchResults = remember(searchQuery, context) {
-        SettingLinkRegistry.search(context, searchQuery)
-    }
+    val searchResults = rememberSettingSearchResults(searchQuery)
+    val fullscreen = rocks.pkb.plektra.ui.theme.LocalResolvedAppTheme.current.settingsFullscreen
     Scaffold(
         topBar = {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars),
+                    .then(if (fullscreen) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars)),
                 color = MaterialTheme.colorScheme.background,
                 contentColor = MaterialTheme.colorScheme.onBackground
             ) {
                 SettingsHeaderRow(
-                    cutouts = settingsHeaderCutouts(rocks.pkb.plektra.ui.theme.LocalResolvedAppTheme.current.settingsFullscreen),
+                    cutouts = settingsHeaderCutouts(fullscreen),
                     padStart = 16.dp,
                     padEnd = 16.dp,
                     minHeight = 0.dp,
@@ -452,16 +457,16 @@ private fun SettingsMainScreen(
         ) {
             if (searchQuery.isNotBlank()) {
                 SettingsSearchResultList(
+                    query = searchQuery,
                     results = searchResults,
-                    onOpen = { entry ->
-                        keyboardController?.hide()
-                        searchQuery = ""
-                        onOpenSettingEntry(entry)
-                    },
+                    onOpen = onOpenSettingEntry,
                     modifier = Modifier.navigationBarsPadding()
                 )
             } else {
                 SettingsSectionScrollColumn(
+                    scrollState = scrollState,
+                    // Use the final width on the first measure so a restored end position isn't clamped.
+                    reserveTrackSpace = true,
                     modifier = modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
@@ -657,7 +662,7 @@ private fun SettingsMainScreen(
                             context.startActivity(
                                 Intent(
                                     Intent.ACTION_VIEW,
-                                    Uri.parse("https://pkb.rocks/donate")
+                                    Uri.parse(PLEKTRA_DONATION_URL)
                                 )
                             )
                         }
@@ -667,23 +672,11 @@ private fun SettingsMainScreen(
                         SettingsCategoryRow(
                             icon = ImageVector.vectorResource(R.drawable.plektra_open_monochrome_24),
                             accentRole = SettingsAccentRole.SECONDARY,
-                            title = if (checkingForUpdates) {
-                                stringResource(
-                                    if (BuildConfig.RELEASE_CHANNEL == "stable") {
-                                        R.string.settings_stable_update_checking
-                                    } else {
-                                        R.string.settings_update_checking
-                                    }
-                                )
-                            } else {
-                                stringResource(
-                                    if (BuildConfig.RELEASE_CHANNEL == "stable") {
-                                        R.string.settings_stable_update_section_title
-                                    } else {
-                                        R.string.settings_update_section_title
-                                    }
-                                )
-                            },
+                            busy = checkingForUpdates,
+                            title = stringResource(
+                                if (BuildConfig.RELEASE_CHANNEL == "stable") R.string.settings_stable_update_section_title
+                                else R.string.settings_update_section_title
+                            ),
                             description = stringResource(
                                 if (BuildConfig.RELEASE_CHANNEL == "stable") {
                                     R.string.settings_stable_update_section_description
@@ -741,6 +734,7 @@ private fun SettingsCategoryRow(
     title: String,
     description: String? = null,
     enabled: Boolean = true,
+    busy: Boolean = false,
     linkId: String? = null,
     onClick: () -> Unit
 ) {
@@ -751,6 +745,7 @@ private fun SettingsCategoryRow(
         iconPainter = iconRes?.let { painterResource(it) },
         accentRole = accentRole,
         useIconBadge = true,
+        busy = busy,
         enabled = enabled,
         linkId = linkId,
         onClick = onClick

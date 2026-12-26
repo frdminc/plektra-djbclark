@@ -1,0 +1,37 @@
+AntiFeatures:
+  NonFreeAdd:
+    en-US: Optional links to FUTO Voice Input and Clicks Keyboard.
+  NonFreeNet:
+    en-US: Optional cloud dictation uses OpenAI or OpenRouter.
+Categories:
+  - Keyboard & IME
+License: GPL-3.0-only
+AuthorName: pkb-rocks
+SourceCode: https://github.com/pkb-rocks/plektra
+IssueTracker: https://github.com/pkb-rocks/plektra/issues
+Changelog: https://github.com/pkb-rocks/plektra/releases
+
+Name: Plektra Nightly
+
+RepoType: git
+Repo: https://github.com/pkb-rocks/plektra.git
+
+Builds:
+  - versionName: 26.12-nightly.13.020548Z
+    versionCode: 1797127548
+    commit: 364b203de3dc541c50d712755fd27a88b6f7a6dc
+    subdir: app
+    gradle:
+      - nightly
+    gradleprops:
+      - PLEKTRA_FDROID_BUILD=true
+      - PLEKTRA_UNSIGNED_RELEASE_BUILD=true
+      - PLEKTRA_VERSION_NAME=26.12
+      - PLEKTRA_NIGHTLY_VERSION_CODE=1797127548
+      - PLEKTRA_NIGHTLY_VERSION_SUFFIX=-nightly.13.020548Z
+      - plektra.typingTrainingUploadUrl=https://plektra.pkb.rocks
+
+AutoUpdateMode: None
+UpdateCheckMode: None
+CurrentVersion: 26.12-nightly.13.020548Z
+CurrentVersionCode: 1797127548

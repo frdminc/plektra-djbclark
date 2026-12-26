@@ -1,25 +1,23 @@
-
-# Plektra — Strike keys. Strike chords.
----
+<!-- support -->
 #### Special thanks to Clicks Technology
 
 We thank [Clicks Technology](https://clicks.tech) for their foundational support. Their support enables us to bring Plektra to more devices and sustain its development over the long term.
 
 Our ambition is to make Plektra **the** keyboard app for power users.
 
+<!-- project -->
+#### [Project website & docs](https://pkb.rocks/)
+#### [Issue tracker](https://github.com/pkb-rocks/plektra/issues/)
+#### [Nightly GitHub releases](https://github.com/pkb-rocks/plektra/releases?q=nightly%2F)
+
+<!-- development -->
 #### Maintainer
 
-Patrick Zauner
+[Patrick Zauner](mailto:pzauner@pkb.rocks)
 
 #### Open Collective Administrators
 
 Jean (DuluozPast), Vittorio
-
-#### Heritage
-
-Plektra grew out of Pastiera, created by Andrea Palumbo (PalSoftware). Patrick Zauner took over maintenance of Pastiera and later continued the project as Plektra.
-
-[Support Pastiera's original creator on Ko-fi](https://ko-fi.com/palsoftware)
 
 #### Additional Contributors
 Justin Mitchell, NeoTheFox, Oleksii Ilienko, Nikola Vukobrat, Mircea Horea IONICĂ, Nikita Tseykovets, Ivan Bulanov, Ratmir Karabut, Troidem, Vasu Bhatia, Zsolt Sz. Sz. Raven, Burekmaster (SVG logo assets), glebkuchay, drpepper240, Matej Drobnič, astroboii47, Daniel JB Clark (djbclark)
@@ -28,20 +26,18 @@ Justin Mitchell, NeoTheFox, Oleksii Ilienko, Nikola Vukobrat, Mircea Horea IONIC
 Laggy Luke, Vittorio, Emmanuel, Sadako, NotTeganQuinn, DrumSyBeat, [Shane Craig (ShaneCraig.Tech)](https://shanecraig.tech/), [Returning Retro (Retro Jake)](https://www.returningretro.com/)
 
 #### Special Thanks
-Unihertz Titan 2 Discord, Unihertz Titan 2 FB page and all the people for the outstanding support! 
----
-## Links
-#### [Project website & docs](https://pkb.rocks/)
-#### [GitHub repository](https://github.com/pkb-rocks/plektra)
-#### [Issue tracker](https://github.com/pkb-rocks/plektra/issues/)
-#### [Nightly GitHub releases](https://github.com/pkb-rocks/plektra/releases?q=nightly%2F)
-#### [Nightly F-Droid repo](https://pkb.rocks/fdroid/nightly/repo)
-#### [Support the project on Open Collective](https://opencollective.com/plektra)
----
-**Grazie for using Plektra! <3**
+Unihertz Titan 2 Discord, Unihertz Titan 2 FB page and all the people for the outstanding support!
 
----
-## Open Source Notices
+<!-- history -->
+Plektra grew out of Pastiera, created by Andrea Palumbo (PalSoftware). Patrick Zauner took over maintenance of Pastiera and later continued the project as Plektra.
+
+[Support Pastiera's original creator on Ko-fi](https://ko-fi.com/palsoftware)
+
+<!-- licenses -->
+#### Urbanist
+
+[SIL Open Font License 1.1](https://github.com/coreyhu/Urbanist). Included in `assets/common/licenses/Urbanist-OFL.txt`.
+
 #### Android Open Source Project LatinIME
 Plektra's full virtual keyboard mode uses AOSP LatinIME as a reference for keyboard geometry and includes AOSP-derived keyboard visual assets.
 
@@ -74,8 +70,11 @@ The kaomoji collection and the emoji, symbol and kaomoji pages are adapted from 
 
 License: GNU General Public License version 3.
 
-#### Leipzig Corpora Collection / Wortschatz Leipzig
-Bundled base dictionaries are frequency-list derivatives built mainly from [Leipzig Corpora Collection / Wortschatz Leipzig](https://corpora.uni-leipzig.de/) word-frequency data, with Plektra-specific filtering, normalization, and additions. Downloadable dictionary assets are maintained in the companion [plektra-dict](https://github.com/pkb-rocks/plektra-dict) repository.
+#### Dictionaries and language models
+
+The German, English and Italian word lists derive from [AOSP LatinIME](https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/127336e9f29d69607eab55982324b210279ae8c5/NOTICE), including its Lexiteria LLC notice. German rank data adapted from [Hermit Dave’s FrequencyWords](https://github.com/hermitdave/FrequencyWords) is available under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
+Optional [language packs](https://github.com/pkb-rocks/plektra-dict) use [Tatoeba](https://tatoeba.org/) sentences contributed under [CC BY 2.0 France](https://creativecommons.org/licenses/by/2.0/fr/). The models run locally with [ONNX Runtime](https://github.com/microsoft/onnxruntime/blob/v1.23.0/LICENSE) by Microsoft. Several optional dictionaries use [Leipzig Corpora Collection](https://corpora.uni-leipzig.de/) data.
 
 #### eellak GSOC 2019 Greek Morphological Dictionary
 The downloadable Greek base dictionary is derived from the top frequency-ranked entries in the [eellak GSOC 2019 Greek spelling dictionary](https://github.com/eellak/gsoc2019-greek-morpho), with Plektra-specific filtering and normalization. The project source code is GPLv3; the produced morphological database is documented as CC BY-SA 3.0.

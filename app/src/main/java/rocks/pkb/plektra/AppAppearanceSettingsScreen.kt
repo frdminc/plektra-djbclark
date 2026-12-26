@@ -22,7 +22,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ColorLens
+import androidx.compose.material.icons.filled.Contrast
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.LightMode
@@ -45,6 +48,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import rocks.pkb.plektra.inputmethod.DeviceSpecific
+import rocks.pkb.plektra.settings.EInkMode
 import rocks.pkb.plektra.ui.theme.AppAppearancePreferences
 import rocks.pkb.plektra.ui.theme.AppDarkSurfaceStyle
 import rocks.pkb.plektra.ui.theme.AppSettingsStyle
@@ -252,26 +257,105 @@ fun AppAppearanceSettingsScreen(
                 label = stringResource(R.string.app_appearance_color_title),
                 accentRole = SettingsAccentRole.TERTIARY
             )
-            val dynamicChecked = preferences.dynamicColor && dynamicColorSupported
+            SettingsToggleRow(
+                title = stringResource(R.string.app_appearance_smoke_palette_title),
+                description = stringResource(R.string.app_appearance_smoke_palette_description),
+                icon = Icons.Filled.ColorLens,
+                checked = preferences.smokePalette,
+                linkId = SettingLinkIds.APP_APPEARANCE_SMOKE_PALETTE,
+                onCheckedChange = { SettingsManager.setAppSmokePaletteEnabled(context, it) }
+            )
+            SettingsToggleRow(
+                title = stringResource(R.string.app_appearance_urbanist_font_title),
+                description = stringResource(R.string.app_appearance_urbanist_font_description),
+                icon = Icons.Filled.TextFields,
+                checked = preferences.urbanistFont,
+                linkId = SettingLinkIds.APP_APPEARANCE_URBANIST_FONT,
+                onCheckedChange = { SettingsManager.setUrbanistFontEnabled(context, it) }
+            )
+            val dynamicChecked = preferences.dynamicColor && dynamicColorSupported && !preferences.smokePalette
             SettingsToggleRow(
                 title = stringResource(R.string.app_appearance_dynamic_color_title),
                 description = stringResource(
-                    if (dynamicColorSupported) {
-                        R.string.app_appearance_dynamic_color_description
-                    } else {
-                        R.string.app_appearance_dynamic_color_unavailable
+                    when {
+                        !dynamicColorSupported -> R.string.app_appearance_dynamic_color_unavailable
+                        preferences.smokePalette -> R.string.app_appearance_dynamic_color_smoke_hint
+                        else -> R.string.app_appearance_dynamic_color_description
                     }
                 ),
                 icon = Icons.Filled.ColorLens,
                 accentRole = SettingsAccentRole.TERTIARY,
                 checked = dynamicChecked,
-                enabled = dynamicColorSupported,
+                enabled = dynamicColorSupported && !preferences.smokePalette,
                 alwaysInlineDescription = true,
                 linkId = SettingLinkIds.APP_APPEARANCE_DYNAMIC_COLOR,
                 onCheckedChange = { enabled ->
                     SettingsManager.setAppDynamicColorEnabled(context, enabled)
                 }
             )
+
+            // E-Ink mode section (Automatic / On / Off)
+            val eInkDetected = DeviceSpecific.isEInkDevice()
+            SettingsSectionDivider(
+                label = stringResource(R.string.app_appearance_e_ink_mode_title),
+                accentRole = SettingsAccentRole.TERTIARY
+            )
+            SettingsSupportingText(stringResource(R.string.app_appearance_e_ink_mode_description))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .settingRow(SettingLinkIds.APP_APPEARANCE_E_INK_MODE)
+                    .selectableGroup()
+            ) {
+                SettingsRadioChoice(
+                    label = stringResource(R.string.app_appearance_e_ink_mode_auto),
+                    description = stringResource(
+                        if (eInkDetected) {
+                            R.string.app_appearance_e_ink_mode_auto_description_detected
+                        } else {
+                            R.string.app_appearance_e_ink_mode_auto_description
+                        }
+                    ),
+                    selected = preferences.eInkMode == EInkMode.AUTO,
+                    onSelect = { SettingsManager.setEInkMode(context, EInkMode.AUTO) },
+                    trailingRadio = true,
+                    leading = {
+                        Icon(
+                            imageVector = Icons.Filled.BrightnessAuto,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                )
+                SettingsRadioChoice(
+                    label = stringResource(R.string.app_appearance_e_ink_mode_on),
+                    description = stringResource(R.string.app_appearance_e_ink_mode_on_description),
+                    selected = preferences.eInkMode == EInkMode.ON,
+                    onSelect = { SettingsManager.setEInkMode(context, EInkMode.ON) },
+                    trailingRadio = true,
+                    leading = {
+                        Icon(
+                            imageVector = Icons.Filled.Contrast,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                )
+                SettingsRadioChoice(
+                    label = stringResource(R.string.app_appearance_e_ink_mode_off),
+                    description = stringResource(R.string.app_appearance_e_ink_mode_off_description),
+                    selected = preferences.eInkMode == EInkMode.OFF,
+                    onSelect = { SettingsManager.setEInkMode(context, EInkMode.OFF) },
+                    trailingRadio = true,
+                    leading = {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                )
+            }
 
             SettingsSupportingText(stringResource(R.string.app_appearance_scope_note))
             SettingsBottomSpacer()
@@ -544,6 +628,9 @@ fun currentAppAppearanceSummary(
     }
     if (preferences.settingsStyle == AppSettingsStyle.MATERIAL) {
         parts += context.getString(R.string.app_appearance_summary_material)
+    }
+    if (preferences.eInkMode.isActive(DeviceSpecific.isEInkDevice())) {
+        parts += context.getString(R.string.app_appearance_summary_e_ink)
     }
     return parts.joinToString(", ")
 }

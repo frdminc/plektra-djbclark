@@ -24,6 +24,7 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performSemanticsAction
@@ -37,6 +38,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
@@ -150,6 +152,41 @@ class SettingsFullscreenTest {
     }
 
     @Test
+    fun pageHeaderRemainsMountedBehindTheSearchWindowUntilItCloses() {
+        var open by mutableStateOf(false)
+        var pageMounts = 0
+        var pageDisposals = 0
+        val activity = ActivityScenario.launch(ComponentActivity::class.java)
+        scenario = activity
+        activity.onActivity {
+            it.setContent {
+                SettingsHeaderWithPanel(androidx.compose.ui.Modifier, open, { open = false }, null) { inSearch ->
+                    if (!inSearch) {
+                        androidx.compose.runtime.DisposableEffect(Unit) {
+                            pageMounts++
+                            onDispose { pageDisposals++ }
+                        }
+                    }
+                    androidx.compose.material3.Text(if (inSearch) "Search window" else "Page heading")
+                }
+            }
+        }
+        compose.onNodeWithText("Page heading").assertIsDisplayed()
+        repeat(2) {
+            compose.runOnIdle { open = true }
+            compose.onNodeWithText("Search window").assertIsDisplayed()
+            // The page stays behind the popup but must not be announced twice.
+            assertTrue(compose.onAllNodes(hasText("Page heading")).fetchSemanticsNodes().isEmpty())
+            compose.runOnIdle {
+                assertEquals(0, pageDisposals)
+                open = false
+            }
+            compose.onNodeWithText("Page heading").assertIsDisplayed()
+        }
+        compose.runOnIdle { assertEquals(1, pageMounts) }
+    }
+
+    @Test
     fun searchTakesTheTitlesPlaceAndClosingRestoresTitleFocusAndScroll() = searchRoundTrip(AppSettingsStyle.COMPACT_DIVIDERS)
 
     @Test
@@ -181,6 +218,91 @@ class SettingsFullscreenTest {
         compose.displayed(appearanceTitle).assertIsDisplayed()
         compose.onNodeWithContentDescription(search).assertIsFocused()
         assertEquals(scrolled, scrollValue(), 0.5f)
+    }
+
+    @Test
+    fun oneBackClosesTheSearchEvenWhileTheImeWouldTakeIt() {
+        fullscreen(true)
+        launchPage(SettingsPage(SettingsDestination.AppAppearance))
+        compose.onNodeWithContentDescription(search).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(closeSearch).assertIsDisplayed()
+        // The key as an IME would see it first: before the soft keyboard, not through the Activity,
+        // in the search window that holds the focused field.
+        scenario!!.onActivity { activity ->
+            val root = searchWindowRoot(activity)
+            for (action in listOf(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.ACTION_UP)) {
+                assertTrue(root.dispatchKeyEventPreIme(android.view.KeyEvent(action, android.view.KeyEvent.KEYCODE_BACK)))
+            }
+        }
+        compose.waitForIdle()
+        scenario!!.onActivity { assertFalse(it.isFinishing) }
+        compose.displayed(appearanceTitle).assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithContentDescription(closeSearch).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun settingsWindowsRequestResizeBeforeTheFirstComposition() {
+        val windows = listOf(
+            SettingsActivity::class.java, LanguagesActivity::class.java,
+            KeyboardLayoutActivity::class.java, SymCustomizationActivity::class.java,
+            rocks.pkb.plektra.dictionaries.InstalledDictionariesActivity::class.java,
+            rocks.pkb.plektra.layout.OnlineLayoutsActivity::class.java
+        )
+        for (window in windows) {
+            val component = android.content.ComponentName(context, window)
+            val mode = context.packageManager.getActivityInfo(component, 0).softInputMode
+            assertEquals(
+                window.simpleName,
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+                mode and android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
+            )
+        }
+    }
+
+    @Test
+    @Config(sdk = [29, 34])
+    fun theSearchWindowResizesForTheImeAsItsSettingsWindowDoesOnEveryOpening() {
+        fullscreen(true)
+        launchPage(SettingsPage(SettingsDestination.AppAppearance))
+        val adjustMask = android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
+        val resize = android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        var firstSearchWindow: android.view.View? = null
+        repeat(2) { opening ->
+            compose.onNodeWithContentDescription(search).performClick()
+            compose.waitForIdle()
+            scenario!!.onActivity { activity ->
+                val searchWindow = searchWindowRoot(activity)
+                if (opening == 0) firstSearchWindow = searchWindow
+                else assertTrue("each opening has its own window", searchWindow !== firstSearchWindow)
+                // The mode the window manager holds for the search window, not a requested value.
+                val params = searchWindow.layoutParams as android.view.WindowManager.LayoutParams
+                assertEquals(resize, params.softInputMode and adjustMask)
+                val expectedCutoutMode = if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+                assertEquals(expectedCutoutMode, params.layoutInDisplayCutoutMode)
+                assertEquals(activity.window.attributes.layoutInDisplayCutoutMode, params.layoutInDisplayCutoutMode)
+                assertEquals(resize, activity.window.attributes.softInputMode and adjustMask)
+            }
+            compose.onNodeWithContentDescription(closeSearch).performClick()
+            compose.waitForIdle()
+            scenario!!.onActivity { activity ->
+                assertEquals(resize, activity.window.attributes.softInputMode and adjustMask)
+            }
+        }
+    }
+
+    /** The root of the window that holds the focused search field, above the Activity's own. */
+    private fun searchWindowRoot(activity: android.app.Activity): android.view.View {
+        val global = Class.forName("android.view.WindowManagerGlobal").getMethod("getInstance").invoke(null)
+        @Suppress("UNCHECKED_CAST")
+        val names = global.javaClass.getMethod("getViewRootNames").invoke(global) as Array<String>
+        val getRoot = global.javaClass.getMethod("getRootView", String::class.java)
+        return names.map { getRoot.invoke(global, it) as android.view.View }
+            .last { it !== activity.window.decorView && it.findFocus() != null }
     }
 
     @Test
@@ -226,6 +348,22 @@ class SettingsFullscreenTest {
     }
 
     @Test
+    fun headerSearchCanScrollToTheLastResultAndShowAnEmptyList() {
+        fullscreen(true)
+        launchPage(SettingsPage(SettingsDestination.AppAppearance))
+        compose.onNodeWithContentDescription(search).performClick()
+        val field = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText))
+        field.performTextInput("a")
+        val last = SettingLinkRegistry.search(context, "a").last()
+        compose.onNode(hasScrollToIndexAction()).performScrollToKey(last.id)
+        result(context.getString(last.titleRes)).assertIsDisplayed()
+        field.performTextInput("zzzzzzzz")
+        compose.onNodeWithText(context.getString(R.string.settings_search_no_results)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(closeSearch).performClick()
+        compose.onNodeWithContentDescription(search).assertIsFocused()
+    }
+
+    @Test
     fun aResultOnTheSamePageHighlightsInPlaceAndOthersUseTheSettingLink() {
         fullscreen(true)
         launchPage(SettingsPage(SettingsDestination.AppAppearance))
@@ -250,7 +388,7 @@ class SettingsFullscreenTest {
         scenario!!.onActivity {
             val started = shadowOf(it).nextStartedActivity
             assertEquals(SettingsActivity::class.java.name, started.component?.className)
-            assertEquals("plektra://setting/${SettingLinkRegistry.visibleTarget(context, other).id}", started.dataString)
+            assertEquals("https://pkb.rocks/settings/${SettingLinkRegistry.visibleTarget(context, other).id}", started.dataString)
         }
     }
 

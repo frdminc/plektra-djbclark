@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Language
@@ -45,6 +46,7 @@ import rocks.pkb.plektra.data.layout.LayoutFileStore
 import rocks.pkb.plektra.data.layout.LayoutMappingRepository
 import rocks.pkb.plektra.inputmethod.subtype.AdditionalSubtypeUtils
 import rocks.pkb.plektra.SettingsManager
+import rocks.pkb.plektra.core.writeSettingsFileAtomically
 import rocks.pkb.plektra.R
 import rocks.pkb.plektra.dictionaries.InstalledDictionariesActivity
 import java.util.Locale
@@ -134,6 +136,16 @@ fun CustomInputStylesScreen(
                 .padding(paddingValues),
             contentPadding = PaddingValues(vertical = 8.dp)
         ) {
+            item(key = SettingLinkIds.LANGUAGE_MODELS) {
+                SettingsNavigationRow(
+                    title = stringResource(R.string.installed_dictionaries_tab_models),
+                    icon = Icons.Filled.Download,
+                    useIconBadge = true,
+                    linkId = SettingLinkIds.LANGUAGE_MODELS,
+                    onClick = { openSettingEntryByLink(context, SettingLinkIds.LANGUAGE_MODELS) }
+                )
+            }
+
             item {
                 LanguageLayoutModeCard()
             }
@@ -511,14 +523,17 @@ private fun CustomInputStyleItem(
     val missing = remember(style, revision) {
         (listOf(style.locale) + style.additionalSuggestionLocales).filterNot { hasDictionaryForLocale(context, it) }
     }
+    val layoutDisplayName = remember(context, style.layout) {
+        getLayoutDisplayName(context, style.layout)
+    }
     val details = listOfNotNull(
         stringResource(R.string.custom_input_styles_system_badge).takeIf { style.isSystemLocale },
-        style.locale,
-        style.layout
-    ).joinToString(", ")
+        style.locale
+    ).joinToString(" · ")
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         SettingsRow(
-            title = style.displayName,
+            title = getLocaleDisplayName(style.locale),
+            value = layoutDisplayName,
             description = details,
             enabled = !style.isHidden,
             trailing = {
@@ -985,7 +1000,7 @@ private fun toggleLocale(current: List<String>, locale: String): List<String> {
     }
 }
 
-private fun getLayoutDisplayName(context: Context, layoutName: String): String {
+internal fun getLayoutDisplayName(context: Context, layoutName: String): String {
     return LayoutFileStore.getLayoutMetadataFromAssets(context.assets, layoutName)?.name
         ?: LayoutFileStore.getLayoutMetadata(context, layoutName)?.name
         ?: layoutName
@@ -1139,7 +1154,7 @@ internal fun migrateLegacyGermanSystemLayoutMapping(context: Context) {
                             changed = true
                         }
                     }
-                    if (changed) file.writeText(json.toString(2))
+                    if (changed) file.writeSettingsFileAtomically(json.toString(2))
                 }
                 prefs.edit().putBoolean(migrationKey, true).apply()
             }
@@ -1472,7 +1487,7 @@ internal fun updateLocaleLayoutMapping(context: Context, locale: String, layout:
             json.put(locale, layout)
 
             // Save to custom file
-            customMappingFile.writeText(json.toString(2))
+            customMappingFile.writeSettingsFileAtomically(json.toString(2))
         }
 
         android.util.Log.d("CustomInputStyles", "Updated locale-layout mapping: $locale -> $layout")

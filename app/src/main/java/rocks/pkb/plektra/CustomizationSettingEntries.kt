@@ -136,6 +136,46 @@ internal fun customizationSettingEntries(): List<SettingEntry> = listOf(
         unavailableFallbackId = "quick_launcher.alt_shortcuts"
     ),
     SettingEntry(
+        id = SettingLinkIds.QUICK_LAUNCHER_META_SHORTCUTS,
+        titleRes = R.string.quick_launcher_meta_shortcuts_title,
+        summaryRes = R.string.quick_launcher_meta_shortcuts_description,
+        route = SettingRoute(
+            destination = SettingsDestination.Customization,
+            customizationDestination = "launcher_shortcuts"
+        )
+    ),
+    SettingEntry(
+        id = SettingLinkIds.QUICK_LAUNCHER_META_IN_TEXT_FIELDS,
+        titleRes = R.string.key_shortcuts_allow_in_text_fields_title,
+        summaryRes = R.string.quick_launcher_meta_in_text_fields_description,
+        route = SettingRoute(
+            destination = SettingsDestination.Customization,
+            customizationDestination = "launcher_shortcuts"
+        ),
+        availabilityCheck = { SettingsManager.getQuickLauncherMetaShortcuts(it) },
+        unavailableFallbackId = SettingLinkIds.QUICK_LAUNCHER_META_SHORTCUTS
+    ),
+    SettingEntry(
+        id = SettingLinkIds.QUICK_LAUNCHER_META_SPACE,
+        titleRes = R.string.quick_launcher_meta_space_title,
+        summaryRes = R.string.quick_launcher_meta_space_description,
+        route = SettingRoute(
+            destination = SettingsDestination.Customization,
+            customizationDestination = "launcher_shortcuts"
+        ),
+        availabilityCheck = { SettingsManager.getQuickLauncherMetaShortcuts(it) },
+        unavailableFallbackId = SettingLinkIds.QUICK_LAUNCHER_META_SHORTCUTS
+    ),
+    SettingEntry(
+        id = SettingLinkIds.QUICK_LAUNCHER_META_TAP,
+        titleRes = R.string.quick_launcher_meta_tap_title,
+        summaryRes = R.string.quick_launcher_meta_tap_description,
+        route = SettingRoute(
+            destination = SettingsDestination.Customization,
+            customizationDestination = "launcher_shortcuts"
+        )
+    ),
+    SettingEntry(
         id = "quick_launcher.behavior",
         titleRes = R.string.quick_launcher_behaviour_title,
         summaryRes = R.string.quick_launcher_behaviour_description,
@@ -448,6 +488,42 @@ internal fun customizationSettingEntries(): List<SettingEntry> = listOf(
         ),
         availabilityCheck = { SettingsManager.getTitan2EliteRoundedCornerInsetsEnabled(it) },
         unavailableFallbackId = "status_bar.rounded_corners"
+    ),
+    SettingEntry(
+        id = "status_bar.contour_plain_with_navigation_bar",
+        titleRes = R.string.contour_plain_with_navigation_bar_title,
+        summaryRes = R.string.contour_plain_with_navigation_bar_description,
+        route = SettingRoute(
+            destination = SettingsDestination.Customization,
+            customizationDestination = "display_geometry"
+        ),
+        availabilityCheck = { SettingsManager.getTitan2EliteRoundedCornerInsetsEnabled(it) },
+        unavailableFallbackId = "status_bar.rounded_corners"
+    ),
+    SettingEntry(
+        id = "status_bar.contour_bar",
+        titleRes = R.string.keyboard_bar_style_title,
+        summaryRes = R.string.keyboard_bar_style_description,
+        route = SettingRoute(
+            destination = SettingsDestination.Customization,
+            customizationDestination = "status_bar_buttons"
+        ),
+        availabilityCheck = { SettingsManager.getTitan2EliteRoundedCornerInsetsEnabled(it) },
+        unavailableFallbackId = "status_bar.rounded_corners"
+    ),
+    SettingEntry(
+        id = "status_bar.contour_spacing",
+        titleRes = R.string.contour_spacing_title,
+        summaryRes = R.string.contour_spacing_description,
+        route = SettingRoute(
+            destination = SettingsDestination.Customization,
+            customizationDestination = "status_bar_buttons"
+        ),
+        availabilityCheck = {
+            SettingsManager.getTitan2EliteRoundedCornerInsetsEnabled(it) &&
+                SettingsManager.getKeyboardBarShell(it) == rocks.pkb.plektra.inputmethod.bar.ContourShell.SHELL_CONTOUR
+        },
+        unavailableFallbackId = "status_bar.contour_bar"
     ),
     SettingEntry(
         id = "status_bar.variations_visible",

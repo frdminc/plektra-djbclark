@@ -309,6 +309,15 @@ class SettingLinkRegistryTest {
     }
 
     @Test
+    fun modelSearchShowsTheDirectPathThroughInputLanguages() {
+        val models = requireNotNull(SettingLinkRegistry.byId(SettingLinkIds.LANGUAGE_MODELS))
+        assertEquals(
+            listOf(R.string.settings_title, R.string.custom_input_styles_title),
+            SettingLinkRegistry.breadcrumbTitles(models.route)
+        )
+    }
+
+    @Test
     fun ledColorsRouteToColorsTab() {
         val route = requireNotNull(
             SettingLinkRegistry.byId(SettingLinkIds.KEYBOARD_THEME_LED_COLORS)

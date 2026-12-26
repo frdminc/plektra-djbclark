@@ -70,9 +70,19 @@ class BounceKeyFilter {
             }
         }
 
+        // A cancelled, filtered bounce may never produce an up. The new press owns its release.
+        suppressedKeyUps.remove(identity)
         lastAcceptedDownByKey[identity] = LastAcceptedDown(now, category)
         activeAcceptedDowns.add(identity)
         return null
+    }
+
+    /** The same down may arrive natively if the editor declined the forwarded event. */
+    fun discardRejectedDown(event: KeyEvent) {
+        val key = identityFor(event.keyCode, event)
+        val recorded = lastAcceptedDownByKey[key]?.eventTime ?: return
+        if (event.eventTime > 0 && recorded != event.eventTime) return
+        if (activeAcceptedDowns.remove(key)) lastAcceptedDownByKey.remove(key)
     }
 
     fun shouldConsumeKeyUp(keyCode: Int, event: KeyEvent?): SuppressedEvent? {

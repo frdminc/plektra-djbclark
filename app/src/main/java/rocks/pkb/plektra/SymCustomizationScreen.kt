@@ -1,12 +1,10 @@
 package rocks.pkb.plektra
 
 import android.content.Context
-import android.content.Intent
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -17,9 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -30,13 +26,17 @@ import androidx.compose.ui.zIndex
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import rocks.pkb.plektra.R
 import rocks.pkb.plektra.inputmethod.StatusBarController
 import kotlinx.coroutines.launch
@@ -89,6 +89,16 @@ fun SymCustomizationScreen(
         SettingsManager.setSymPagesConfig(context, config)
     }
     val normalizedSymPageOrder = symPagesConfig.normalizedOrder()
+    val haptics = LocalHapticFeedback.current
+    val reducedMotion = rememberReducedMotion()
+    var movedPage by remember { mutableStateOf<String?>(null) }
+    var moveNumber by remember { mutableIntStateOf(0) }
+    LaunchedEffect(moveNumber) {
+        if (movedPage != null) {
+            kotlinx.coroutines.delay(660)
+            movedPage = null
+        }
+    }
     fun movePageOrderItem(fromIndex: Int, toIndex: Int) {
         val mutable = normalizedSymPageOrder.toMutableList()
         if (fromIndex !in mutable.indices || toIndex !in mutable.indices || fromIndex == toIndex) {
@@ -96,6 +106,9 @@ fun SymCustomizationScreen(
         }
         val moved = mutable.removeAt(fromIndex)
         mutable.add(toIndex, moved)
+        movedPage = moved
+        moveNumber++
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         persistSymPagesConfig(symPagesConfig.copy(symPageOrder = mutable))
     }
     fun symPageTitle(pageId: String): String = when (pageId) {
@@ -118,24 +131,6 @@ fun SymCustomizationScreen(
             }
         )
     }
-    var draggingPageId by remember { mutableStateOf<String?>(null) }
-    var dragStartIndex by remember { mutableStateOf<Int?>(null) }
-    var dropTargetIndex by remember { mutableStateOf<Int?>(null) }
-    var dragOffsetY by remember { mutableStateOf(0f) }
-    val rowStepPx = with(LocalDensity.current) { 56.dp.toPx() }
-
-    fun endPageOrderDrag() {
-        val start = dragStartIndex
-        val target = dropTargetIndex
-        if (start != null && target != null && start != target) {
-            movePageOrderItem(start, target)
-        }
-        draggingPageId = null
-        dragStartIndex = null
-        dropTargetIndex = null
-        dragOffsetY = 0f
-    }
-
     // Selected tab (0 = Emoji, 1 = Characters)
     var selectedTab by remember {
         mutableStateOf(if (initialPage == 2) 1 else 0)
@@ -303,8 +298,7 @@ fun SymCustomizationScreen(
         ) {
         if (editingLayerPage == null) {
         Surface(
-            modifier = Modifier.settingRow("sym.pages")
-                .fillMaxWidth()
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
@@ -313,151 +307,100 @@ fun SymCustomizationScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.settingRow("sym.pages").fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Keyboard,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = SettingsColors.icon(),
                         modifier = Modifier.size(24.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = stringResource(R.string.sym_swap_pages_title),
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1
+                            fontWeight = FontWeight.Medium
                         )
                         Text(
                             text = stringResource(R.string.sym_swap_pages_description),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
 
+                val rowHeight = 56.dp
+                val pitch = with(LocalDensity.current) { (rowHeight + 8.dp).toPx() }
                 normalizedSymPageOrder.forEachIndexed { index, pageId ->
-                    val enabled = symPagesConfig.isPageEnabled(pageId)
-                    val isDragging = draggingPageId == pageId
-                    val isDropTarget = dropTargetIndex == index && !isDragging && draggingPageId != null
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth(),
-                        tonalElevation = if (isDragging) 6.dp else 1.dp,
-                        color = if (isDropTarget) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
-                        shape = MaterialTheme.shapes.small
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                                .graphicsLayer {
-                                    translationY = if (isDragging) dragOffsetY else 0f
-                                    scaleX = if (isDragging) 1.02f else 1f
-                                    scaleY = if (isDragging) 1.02f else 1f
-                                }
-                                .shadow(if (isDragging) 8.dp else 0.dp, MaterialTheme.shapes.small)
-                                .zIndex(if (isDragging) 1f else 0f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    key(pageId) {
+                        val active = pageId == movedPage
+                        val position by animateFloatAsState(
+                            targetValue = index.toFloat(),
+                            animationSpec = tween(if (reducedMotion) 0 else 260),
+                            label = "SYM order"
+                        )
+                        val background by animateColorAsState(
+                            if (active) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceContainerLow,
+                            animationSpec = tween(if (reducedMotion) 0 else if (active) 70 else 220),
+                            label = "SYM selection"
+                        )
+                        val editable = pageId == SymPagesConfig.PAGE_DEVICE ||
+                            pageId == SymPagesConfig.PAGE_EMOJI || pageId == SymPagesConfig.PAGE_SYMBOLS
+                        val title = symPageTitle(pageId)
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().height(rowHeight).zIndex(if (active) 1f else 0f)
+                                .graphicsLayer { translationY = (position - index) * pitch },
+                            color = background,
+                            shape = MaterialTheme.shapes.medium
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.DragHandle,
-                                contentDescription = null,
-                                tint = if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.pointerInput(pageId, normalizedSymPageOrder) {
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = {
-                                            draggingPageId = pageId
-                                            dragStartIndex = index
-                                            dropTargetIndex = index
-                                            dragOffsetY = 0f
-                                        },
-                                        onDragCancel = { endPageOrderDrag() },
-                                        onDragEnd = { endPageOrderDrag() },
-                                        onDrag = { change, dragAmount ->
-                                            change.consume()
-                                            val start = dragStartIndex ?: return@detectDragGesturesAfterLongPress
-                                            dragOffsetY += dragAmount.y
-                                            val deltaSlots = (dragOffsetY / rowStepPx).toInt()
-                                            dropTargetIndex = (start + deltaSlots)
-                                                .coerceIn(0, normalizedSymPageOrder.lastIndex)
-                                        }
-                                    )
-                                }
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = symPageTitle(pageId),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                Text(
-                                    text = stringResource(
-                                        if (pageId == SymPagesConfig.PAGE_CLIPBOARD ||
-                                            pageId == SymPagesConfig.PAGE_EMOJI_PICKER
-                                        ) R.string.sym_cycle_type_panel else R.string.sym_cycle_type_key_layer
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (pageId == SymPagesConfig.PAGE_DEVICE) {
-                                FeatureStatusIcon(FeatureStatus.Construction)
-                            }
-                            if (pageId == SymPagesConfig.PAGE_DEVICE ||
-                                pageId == SymPagesConfig.PAGE_EMOJI ||
-                                pageId == SymPagesConfig.PAGE_SYMBOLS
+                            Row(
+                                Modifier.padding(start = 10.dp, end = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                IconButton(onClick = {
-                                    when (pageId) {
-                                        SymPagesConfig.PAGE_DEVICE -> context.startActivity(
-                                            Intent(context, SettingsActivity::class.java).apply {
-                                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                                                    Intent.FLAG_ACTIVITY_CLEAR_TOP
-                                                putExtra(
-                                                    SettingsActivity.EXTRA_DESTINATION,
-                                                    SettingsActivity.DESTINATION_DEVICE_SYM_LAYER_EDITOR
-                                                )
+                                val editLabel = stringResource(R.string.sym_edit_layer_content_description)
+                                Row(
+                                    modifier = Modifier.weight(1f).fillMaxHeight().then(
+                                        if (!editable) Modifier else Modifier.clickable(onClickLabel = editLabel) {
+                                            if (pageId == SymPagesConfig.PAGE_DEVICE) {
+                                                openSettingEntryByLink(context, SettingLinkIds.DEVICE_SYM_LAYER)
+                                            } else {
+                                                selectedTab = if (pageId == SymPagesConfig.PAGE_EMOJI) 0 else 1
+                                                openSettingsChild(context, "sym_editor", (selectedTab + 1).toString())
+                                                coroutineScope.launch { screenScrollState.animateScrollTo(0) }
                                             }
-                                        )
-                                        SymPagesConfig.PAGE_EMOJI -> {
-                                            selectedTab = 0
-                                            openSettingsChild(context, "sym_editor", "1")
-                                            coroutineScope.launch { screenScrollState.animateScrollTo(0) }
                                         }
-                                        SymPagesConfig.PAGE_SYMBOLS -> {
-                                            selectedTab = 1
-                                            openSettingsChild(context, "sym_editor", "2")
-                                            coroutineScope.launch { screenScrollState.animateScrollTo(0) }
-                                        }
+                                    ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(title, modifier = Modifier.weight(1f, fill = false).width(IntrinsicSize.Max),
+                                        style = MaterialTheme.typography.labelLarge, maxLines = 2,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    if (pageId == SymPagesConfig.PAGE_DEVICE) {
+                                        val status = FeatureStatus.Construction
+                                        Icon(status.icon, stringResource(status.contentDescriptionRes), Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    } else if (editable) {
+                                        Icon(Icons.Filled.Edit, null, Modifier.size(14.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                }) {
-                                    Icon(
-                                        Icons.Filled.Edit,
-                                        contentDescription = stringResource(R.string.sym_edit_layer_content_description)
-                                    )
                                 }
+                                IconButton(onClick = { movePageOrderItem(index, index - 1) }, enabled = index > 0) {
+                                    Icon(Icons.Filled.KeyboardArrowUp, stringResource(R.string.sym_move_up) + " " + title)
+                                }
+                                IconButton(onClick = { movePageOrderItem(index, index + 1) },
+                                    enabled = index < normalizedSymPageOrder.lastIndex) {
+                                    Icon(Icons.Filled.KeyboardArrowDown, stringResource(R.string.sym_move_down) + " " + title)
+                                }
+                                Switch(
+                                    checked = symPagesConfig.isPageEnabled(pageId),
+                                    onCheckedChange = { setPageEnabled(pageId, it) },
+                                    modifier = Modifier.semantics { contentDescription = title }
+                                )
                             }
-                            IconButton(
-                                onClick = { movePageOrderItem(index, index - 1) },
-                                enabled = index > 0
-                            ) {
-                                Icon(Icons.Filled.KeyboardArrowUp, contentDescription = stringResource(R.string.sym_move_up))
-                            }
-                            IconButton(
-                                onClick = { movePageOrderItem(index, index + 1) },
-                                enabled = index < normalizedSymPageOrder.lastIndex
-                            ) {
-                                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = stringResource(R.string.sym_move_down))
-                            }
-                            Switch(
-                                checked = enabled,
-                                onCheckedChange = { setPageEnabled(pageId, it) }
-                            )
                         }
                     }
                 }
@@ -468,12 +411,7 @@ fun SymCustomizationScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable {
-                    context.startActivity(
-                        Intent(context, SettingsActivity::class.java).apply {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                            putExtra(SettingsActivity.EXTRA_DESTINATION, SettingsActivity.DESTINATION_MODIFIERS)
-                        }
-                    )
+                    openSettingEntryByLink(context, SettingLinkIds.MODIFIERS_ALT_BINDING)
                 }
         ) {
             Row(
@@ -481,7 +419,7 @@ fun SymCustomizationScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(Icons.Filled.Keyboard, null, tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Filled.Keyboard, null, tint = SettingsColors.icon())
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         stringResource(R.string.alt_binding_title),
@@ -512,7 +450,6 @@ fun SymCustomizationScreen(
             }
         )
 
-        // Auto-Close SYM Layout option (in alto)
         SettingsToggleRow(
             title = stringResource(R.string.sym_auto_close_title),
             description = stringResource(R.string.sym_auto_close_description),
@@ -525,50 +462,44 @@ fun SymCustomizationScreen(
             }
         )
 
-        Surface(
-            modifier = Modifier.settingRow("sym.auto_close_touch")
-                .fillMaxWidth()
-                .height(64.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 52.dp, end = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.sym_auto_close_touch_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = if (symAutoClose) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1
-                    )
-                    Text(
-                        text = stringResource(R.string.sym_auto_close_touch_description),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2
-                    )
-                }
-                Switch(
-                    checked = symAutoCloseOnTouch,
-                    enabled = symAutoClose,
-                    onCheckedChange = { enabled ->
-                        symAutoCloseOnTouch = enabled
-                        SettingsManager.setSymAutoCloseOnTouch(context, enabled)
-                    }
-                )
+        SettingsToggleRow(
+            title = stringResource(R.string.sym_auto_close_touch_title),
+            description = stringResource(R.string.sym_auto_close_touch_description),
+            checked = symAutoCloseOnTouch,
+            enabled = symAutoClose,
+            dependent = true,
+            linkId = SettingLinkIds.SYM_AUTO_CLOSE_TOUCH,
+            onCheckedChange = { enabled ->
+                symAutoCloseOnTouch = enabled
+                SettingsManager.setSymAutoCloseOnTouch(context, enabled)
             }
-        }
+        )
+
+        SettingsToggleRow(
+            title = stringResource(R.string.emoji_picker_stays_open_title),
+            description = stringResource(R.string.emoji_picker_stays_open_description),
+            icon = Icons.Filled.Keyboard,
+            checked = emojiPickerStaysOpen,
+            linkId = "sym.emoji_picker_stays_open",
+            onCheckedChange = { enabled ->
+                emojiPickerStaysOpen = enabled
+                SettingsManager.setEmojiPickerStaysOpen(context, enabled)
+            }
+        )
 
         EmojiPagesSettingsSection()
 
+        SettingsToggleRow(
+            title = stringResource(R.string.emoji_picker_expanded_height_title),
+            description = stringResource(R.string.emoji_picker_expanded_height_description),
+            icon = Icons.Filled.Keyboard,
+            checked = emojiPickerExpandedHeight,
+            linkId = "sym.emoji_height",
+            onCheckedChange = { enabled ->
+                emojiPickerExpandedHeight = enabled
+                SettingsManager.setEmojiPickerExpandedHeight(context, enabled)
+            }
+        )
         HorizontalDivider()
 
         }
@@ -657,38 +588,6 @@ fun SymCustomizationScreen(
                 color = MaterialTheme.colorScheme.onError
             )
         }
-
-        }
-
-        if (editingLayerPage == null) {
-
-        SettingsToggleRow(
-            title = stringResource(R.string.emoji_picker_expanded_height_title),
-            description = stringResource(R.string.emoji_picker_expanded_height_description),
-            icon = Icons.Filled.Keyboard,
-            checked = emojiPickerExpandedHeight,
-            linkId = "sym.emoji_height",
-            onCheckedChange = { enabled ->
-                emojiPickerExpandedHeight = enabled
-                SettingsManager.setEmojiPickerExpandedHeight(context, enabled)
-            }
-        )
-
-        HorizontalDivider()
-
-        SettingsToggleRow(
-            title = stringResource(R.string.emoji_picker_stays_open_title),
-            description = stringResource(R.string.emoji_picker_stays_open_description),
-            icon = Icons.Filled.Keyboard,
-            checked = emojiPickerStaysOpen,
-            linkId = "sym.emoji_picker_stays_open",
-            onCheckedChange = { enabled ->
-                emojiPickerStaysOpen = enabled
-                SettingsManager.setEmojiPickerStaysOpen(context, enabled)
-            }
-        )
-
-        HorizontalDivider()
 
         }
 

@@ -6,11 +6,13 @@ import android.content.res.AssetManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
 import rocks.pkb.plektra.SettingsManager
+import rocks.pkb.plektra.data.layout.LayoutMapping
 import rocks.pkb.plektra.data.layout.LayoutMappingRepository
 import rocks.pkb.plektra.data.layout.isRealMultiTap
 import rocks.pkb.plektra.data.mappings.KeyMappingLoader
@@ -36,10 +38,26 @@ class AlternateCharacterManager(
     var onNormalCharCommitted: ((String) -> Unit)? = null
     // Callback invoked before mapped punctuation is committed.
     var onBoundaryTextRequested: ((String, InputConnection) -> Boolean)? = null
+    // Callback invoked with the key code once a long press changed the key's text in the editor.
+    var onLongPressApplied: ((Int) -> Unit)? = null
+    var onAnchoredReplacement: ((InputConnection, Pair<Int, Int>, Int) -> Unit)? = null
 
     companion object {
         private const val TAG = "AlternateCharacterManager"
 
+        /**
+         * A Shift long press needs a key whose own character, as the key event reports it, is a
+         * letter. Editors and the quick launcher both check this before they schedule one.
+         */
+        fun eventAllowsShiftLongPress(event: KeyEvent?): Boolean =
+            event != null && event.unicodeChar != 0 && event.unicodeChar.toChar().isLetter()
+
+        /**
+         * A Shift long press needs a key that [layout] maps; without a layout, as in a quick
+         * launcher that ignores the keyboard layout, every key counts as mapped.
+         */
+        fun layoutAllowsShiftLongPress(keyCode: Int, layout: Map<Int, LayoutMapping>): Boolean =
+            layout.isEmpty() || layout.containsKey(keyCode)
         // The final-choice check only needs the text around the cursor, not the whole document.
         private const val SNAPSHOT_HINT_MAX_CHARS = 512
     }
@@ -61,6 +79,23 @@ class AlternateCharacterManager(
         return onBoundaryTextRequested?.invoke(boundary.toString(), inputConnection) == true
     }
 
+    /** A boundary can be consumed even if the editor refused the change. */
+    private fun handleMappedBoundary(text: String, editor: InputConnection): Boolean {
+        val mark = text.singleOrNull() ?: return false
+        if (mark !in rocks.pkb.plektra.core.Punctuation.BOUNDARY || onBoundaryTextRequested == null) return false
+        var committed = false
+        val tracked = object : InputConnectionWrapper(editor, false) {
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                val accepted = super.commitText(text, newCursorPosition)
+                if (text?.contains(mark) == true) committed = accepted
+                return accepted
+            }
+        }
+        val handled = handleBoundaryTextBeforeCommit(text, tracked)
+        if (handled && committed) onAltCharInserted?.invoke(mark)
+        return handled
+    }
+
     private val handler = Handler(Looper.getMainLooper())
 
     private val altModifierMappings = mutableMapOf<Int, String>()
@@ -70,11 +105,17 @@ class AlternateCharacterManager(
     private val symKeyMapUppercase = mutableMapOf<Int, String>()
     private val symKeyMap2Uppercase = mutableMapOf<Int, String>()
 
-    private val pressedKeys = ConcurrentHashMap<Int, Long>()
+    private val pressDeviceIds = ConcurrentHashMap<Int, Int>()
     private val longPressRunnables = ConcurrentHashMap<Int, Runnable>()
+    private val longPressTrace = LongPressTimerTrace()
     private val longPressActivated = ConcurrentHashMap<Int, Boolean>()
     private val insertedNormalChars = ConcurrentHashMap<Int, String>()
     private val insertedTextAnchors = ConcurrentHashMap<Int, InsertedTextAnchor>()
+    // Only the latest insertion may use the cursor when no absolute range is available.
+    // Releasing a later key does not put an earlier letter back at the cursor.
+    private var cursorFallbackKey: Int? = null
+    private var composingEditor: InputConnection? = null
+    private var multiTapOwner: MultiTapController? = null
     private val keyPressWasShifted = ConcurrentHashMap<Int, Boolean>()
     private val longPressCycles = ConcurrentHashMap<Int, LongPressCycle>()
 
@@ -93,7 +134,7 @@ class AlternateCharacterManager(
     }
 
     fun reloadLongPressThreshold() {
-        longPressThreshold = prefs.getLong("long_press_threshold", 500L).coerceIn(50L, 1000L)
+        longPressThreshold = SettingsManager.getLongPressThreshold(prefs)
     }
 
     fun reloadModifierAndDeviceSymMappings() {
@@ -161,7 +202,7 @@ class AlternateCharacterManager(
         }
     }
 
-    fun hasAltMapping(keyCode: Int): Boolean = getAltModifierMappings().containsKey(keyCode)
+    fun hasAltMapping(keyCode: Int): Boolean = LayoutMappingRepository.getMapping(keyCode)?.alt != null || altModifierMappings.containsKey(keyCode)
 
     fun hasSymLongPressMapping(keyCode: Int, shiftPressed: Boolean, mode: String? = null): Boolean {
         val page = context?.let { ctx ->
@@ -182,7 +223,36 @@ class AlternateCharacterManager(
         }
     }
 
-    fun hasPendingPress(keyCode: Int): Boolean = pressedKeys.containsKey(keyCode)
+    fun hasPendingPress(keyCode: Int): Boolean = pressDeviceIds.containsKey(keyCode)
+
+    /** Finish a held letter before a different key can commit over its composing span. */
+    fun beforeHardwareKey(keyCode: Int) {
+        val held = cursorFallbackKey ?: return
+        if (held == keyCode) return
+        multiTapOwner?.finalizeCycle()
+        invalidateCursorFallback()
+    }
+
+    /** A later edit makes the cursor ambiguous. A held key can still use its verified anchor. */
+    fun invalidateCursorFallback() {
+        cursorFallbackKey = null
+        multiTapOwner?.releaseComposition()
+        multiTapOwner = null
+        val editor = composingEditor
+        composingEditor = null
+        editor?.finishComposingText()
+    }
+
+    fun onSelectionChanged(oldStart: Int, oldEnd: Int, start: Int, end: Int, composingStart: Int, composingEnd: Int) {
+        val key = cursorFallbackKey ?: return
+        val length = insertedNormalChars[key]?.length ?: return
+        // Some editors report the insertion of a multi-code-unit letter as one update.
+        if (start == end && start == composingEnd && composingStart == minOf(oldStart, oldEnd) &&
+            composingStart >= 0 && composingEnd - composingStart == length
+        ) return
+        multiTapOwner?.finalizeCycle()
+        invalidateCursorFallback()
+    }
 
     fun addAltKeyMapping(keyCode: Int, character: String) {
         altModifierMappings[keyCode] = character
@@ -194,11 +264,13 @@ class AlternateCharacterManager(
 
     fun resetTransientState() {
         longPressRunnables.values.forEach { handler.removeCallbacks(it) }
+        longPressTrace.cancelAll("reset")
         longPressRunnables.clear()
-        pressedKeys.clear()
+        pressDeviceIds.clear()
         longPressActivated.clear()
         insertedNormalChars.clear()
         insertedTextAnchors.clear()
+        invalidateCursorFallback()
         keyPressWasShifted.clear()
         longPressCycles.clear()
     }
@@ -235,6 +307,42 @@ class AlternateCharacterManager(
         return rows.joinToString("\n")
     }
 
+    /** A disconnected keyboard cannot send key-up. Discard its holds without reporting a tap. */
+    fun cancelDevicePresses(deviceId: Int, onCancelled: (Int) -> Unit = {}) {
+        pressDeviceIds.filterValues { it == deviceId }.keys.forEach { keyCode ->
+            discardPress(keyCode, "device_removed")
+            onCancelled(keyCode)
+        }
+    }
+
+    fun cancelDevicePress(deviceId: Int, keyCode: Int): Boolean {
+        if (pressDeviceIds[keyCode] != deviceId) return false
+        discardPress(keyCode, "cancel")
+        return true
+    }
+
+    private fun discardPress(keyCode: Int, reason: String) {
+        if (cursorFallbackKey == keyCode) invalidateCursorFallback()
+        pressDeviceIds.remove(keyCode)
+        longPressActivated.remove(keyCode)
+        longPressRunnables.remove(keyCode)?.let {
+            handler.removeCallbacks(it)
+            longPressTrace.cancelled(keyCode, reason)
+        }
+        insertedNormalChars.remove(keyCode)
+        insertedTextAnchors.remove(keyCode)
+        keyPressWasShifted.remove(keyCode)
+    }
+
+    private fun beginPress(keyCode: Int, deviceId: Int) {
+        // A repeated key-down can arrive without a key-up for the previous insertion.
+        if (hasPendingPress(keyCode)) discardPress(keyCode, "new_press")
+        invalidateCursorFallback()
+        cursorFallbackKey = keyCode
+        pressDeviceIds[keyCode] = deviceId
+        longPressActivated[keyCode] = false
+    }
+
     fun handleKeyWithAltMapping(
         keyCode: Int,
         event: KeyEvent?,
@@ -243,8 +351,7 @@ class AlternateCharacterManager(
         shiftOneShot: Boolean = false,
         layoutChar: Char? = null // Optional character from keyboard layout
     ): Boolean {
-        pressedKeys[keyCode] = System.currentTimeMillis()
-        longPressActivated[keyCode] = false
+        beginPress(keyCode, event?.deviceId ?: KeyCharacterMap.VIRTUAL_KEYBOARD)
 
         // Use centralized character retrieval from layout manager when key is mapped
         var normalChar = if (LayoutMappingRepository.isMapped(keyCode)) {
@@ -277,60 +384,39 @@ class AlternateCharacterManager(
             }
         }
 
+        if (normalChar.isNotEmpty() && handleMappedBoundary(normalChar, inputConnection)) return true
+        val shifted = shiftOneShot || event?.isShiftPressed == true
+        val mode = currentLongPressMode()
+        val cycleNext = context?.let(SettingsManager::getLongPressCycleNext)
+        val shouldScheduleLongPress = hasLongPressPath(keyCode, normalChar, shifted, longPressMode = mode) ||
+            (cycleNext != null && hasLongPressPath(keyCode, normalChar, shifted, longPressMode = cycleNext))
         if (normalChar.isNotEmpty()) {
-            if (handleBoundaryTextBeforeCommit(normalChar, inputConnection)) {
-                normalChar.firstOrNull()?.let { onAltCharInserted?.invoke(it) }
-                return true
+            // An identical suffix may belong to earlier text. Consume the key without
+            // arming a replacement or reporting a normal commit when the editor refused it.
+            // Without offsets keep the letter in the editor's composition until release.
+            // A plain commit still types in editors that cannot compose, but has no safe target.
+            val compose = shouldScheduleLongPress && mode != "variations" && readEditorSnapshot(inputConnection) == null
+            if (compose && inputConnection.setComposingText(normalChar, 1)) {
+                composingEditor = inputConnection
+            } else {
+                if (!inputConnection.commitText(normalChar, 1)) return true
+                if (shouldScheduleLongPress) {
+                    // Formatters and composing spans can move the inserted character.
+                    // Anchor the actual result even when Android has not reported selection yet.
+                    captureInsertedTextAnchor(inputConnection, normalChar)?.let { anchor ->
+                        insertedTextAnchors[keyCode] = anchor
+                    }
+                }
             }
-            inputConnection.commitText(normalChar, 1)
             insertedNormalChars[keyCode] = normalChar
-            insertedTextAnchors.remove(keyCode)
-            captureInsertedTextAnchor(inputConnection, normalChar)?.let { anchor ->
-                insertedTextAnchors[keyCode] = anchor
-            }
-            keyPressWasShifted[keyCode] = shiftOneShot || event?.isShiftPressed == true
+            keyPressWasShifted[keyCode] = shifted
         }
 
-        // Check if this key should support long press
-        val longPressMode = context?.let {
-            SettingsManager.getLongPressModifier(it)
-        } ?: "alt"
-
-        val cycleNext = context?.let(SettingsManager::getLongPressCycleNext)
-        val shouldScheduleLongPress = hasLongPressSupport(longPressMode, keyCode, normalChar) ||
-            (cycleNext != null && hasLongPressSupport(cycleNext, keyCode, normalChar))
-        
         if (shouldScheduleLongPress) {
             scheduleLongPress(keyCode, inputConnection)
         }
         
         return true
-    }
-
-    private fun hasLongPressSupport(mode: String, keyCode: Int, normalChar: String): Boolean {
-        return when (mode) {
-            "variations" -> {
-                if (normalChar.isEmpty()) {
-                    false
-                } else {
-                    val variations = context?.let { ctx ->
-                        VariationRepository.loadVariations(
-                            assets = ctx.assets,
-                            context = ctx,
-                            activeLayoutName = activeLayoutNameProvider?.invoke()
-                        )
-                    } ?: emptyMap()
-                    variations[normalChar.firstOrNull()]?.isNotEmpty() == true
-                }
-            }
-            "sym", "sym_symbols", "sym_emoji" -> hasSymLongPressMapping(
-                keyCode = keyCode,
-                shiftPressed = keyPressWasShifted[keyCode] == true,
-                mode = mode
-            )
-            "shift" -> LayoutMappingRepository.isMapped(keyCode) && normalChar.isNotEmpty()
-            else -> hasAltMapping(keyCode)
-        }
     }
 
     fun resolveAltText(keyCode: Int, mappingsOverride: Map<Int, String>? = null): String? =
@@ -343,12 +429,10 @@ class AlternateCharacterManager(
         mappingsOverride: Map<Int, String>? = null,
         defaultHandler: (Int, KeyEvent?) -> Boolean
     ): Boolean {
+        invalidateCursorFallback()
         val altChar = resolveAltText(keyCode, mappingsOverride)
         return if (altChar != null) {
-            if (handleBoundaryTextBeforeCommit(altChar, inputConnection)) {
-                altChar.firstOrNull()?.let { onAltCharInserted?.invoke(it) }
-                return true
-            }
+            if (handleMappedBoundary(altChar, inputConnection)) return true
             context?.let {
                 DeferredPunctuationSpaceTracker.prepareForTextCommit(it, inputConnection, altChar)
             }
@@ -369,8 +453,7 @@ class AlternateCharacterManager(
                 }
             }
             AutoSpaceTracker.clear()
-            inputConnection.commitText(altChar, 1)
-            if (altChar.isNotEmpty()) {
+            if (inputConnection.commitText(altChar, 1) && altChar.isNotEmpty()) {
                 onAltCharInserted?.invoke(altChar[0])
             }
             true
@@ -380,17 +463,14 @@ class AlternateCharacterManager(
     }
 
     fun handleKeyUp(keyCode: Int, symKeyActive: Boolean, shiftPressed: Boolean = false): Boolean {
-        val pressStartTime = pressedKeys.remove(keyCode)
-        val wasLongPressActivated = longPressActivated.remove(keyCode) ?: false
-        val insertedChar = insertedNormalChars.remove(keyCode)
-        insertedTextAnchors.remove(keyCode)
-        keyPressWasShifted.remove(keyCode)
-        
-        longPressRunnables.remove(keyCode)?.let { handler.removeCallbacks(it) }
+        val wasPressed = hasPendingPress(keyCode)
+        val wasLongPressActivated = longPressActivated[keyCode] == true
+        val insertedChar = insertedNormalChars[keyCode]
+        discardPress(keyCode, "key_up")
 
         longPressCycles.remove(keyCode)?.let { cycle ->
             finishLongPressCycle(keyCode, cycle)
-            return pressStartTime != null && !symKeyActive
+            return wasPressed && !symKeyActive
         }
 
         // If the long press did NOT trigger and we had inserted a normal char, notify tracking
@@ -398,11 +478,14 @@ class AlternateCharacterManager(
             onNormalCharCommitted?.invoke(insertedChar)
         }
 
-        return pressStartTime != null && !symKeyActive
+        return wasPressed && !symKeyActive
     }
 
     fun cancelPendingLongPress(keyCode: Int) {
-        longPressRunnables.remove(keyCode)?.let { handler.removeCallbacks(it) }
+        longPressRunnables.remove(keyCode)?.let {
+            handler.removeCallbacks(it)
+            longPressTrace.cancelled(keyCode, "alt_active")
+        }
     }
 
     /**
@@ -413,12 +496,15 @@ class AlternateCharacterManager(
     fun scheduleLongPressOnly(
         keyCode: Int,
         inputConnection: InputConnection,
-        insertedChar: String
+        insertedChar: String,
+        deviceId: Int = KeyCharacterMap.VIRTUAL_KEYBOARD,
+        multiTap: MultiTapController? = null
     ) {
-        pressedKeys[keyCode] = System.currentTimeMillis()
-        longPressActivated[keyCode] = false
+        // A new multi-tap composition already finished any direct composition in this editor.
+        if (composingEditor === inputConnection) composingEditor = null
+        beginPress(keyCode, deviceId)
+        multiTapOwner = multiTap?.takeIf { it.holdComposition(inputConnection, keyCode, insertedChar) }
         insertedNormalChars[keyCode] = insertedChar
-        insertedTextAnchors.remove(keyCode)
         captureInsertedTextAnchor(inputConnection, insertedChar)?.let { anchor ->
             insertedTextAnchors[keyCode] = anchor
         }
@@ -432,9 +518,13 @@ class AlternateCharacterManager(
      * (auto-capitalized, one-shot Shift, Caps Lock), so Shift always toggles case.
      * Null when the key has no case to toggle.
      */
-    private fun resolveShiftLongPressText(keyCode: Int, typedText: String?): String? {
-        if (LayoutMappingRepository.isMapped(keyCode)) {
-            val mapping = LayoutMappingRepository.getMapping(keyCode) ?: return null
+    private fun resolveShiftLongPressText(
+        keyCode: Int,
+        typedText: String?,
+        layout: Map<Int, LayoutMapping>
+    ): String? {
+        val mapping = layout[keyCode]
+        if (mapping != null) {
             val tap = if (mapping.isRealMultiTap) {
                 mapping.taps.firstOrNull { typedText == it.lowercase || typedText == it.uppercase }
             } else {
@@ -455,15 +545,111 @@ class AlternateCharacterManager(
         return typedText.lowercase().takeIf { it != typedText } ?: upper
     }
 
+    private fun currentLongPressMode(): String =
+        context?.let { SettingsManager.getLongPressModifier(it) } ?: "alt"
+
+    /**
+     * Whether a press of [keyCode] that typed [typedText] has a long press in [longPressMode]:
+     * the press then waits for it and its key repeats add nothing, even where the long press
+     * resolves to no other text. Editors check the event's own Shift eligibility, see
+     * [eventAllowsShiftLongPress], before they type; the quick launcher checks both.
+     */
+    fun hasLongPressPath(
+        keyCode: Int,
+        typedText: String,
+        wasShifted: Boolean,
+        layout: Map<Int, LayoutMapping> = LayoutMappingRepository.getLayout(),
+        longPressMode: String = currentLongPressMode()
+    ): Boolean = when (longPressMode) {
+        "variations" -> typedText.isNotEmpty() && context?.let { ctx ->
+            VariationRepository.loadVariations(
+                assets = ctx.assets,
+                context = ctx,
+                activeLayoutName = activeLayoutNameProvider?.invoke()
+            )[typedText[0]]
+        }?.isNotEmpty() == true
+        "sym", "sym_symbols", "sym_emoji" -> hasSymLongPressMapping(keyCode = keyCode, shiftPressed = wasShifted, mode = longPressMode)
+        "shift" -> layoutAllowsShiftLongPress(keyCode, layout) && typedText.isNotEmpty()
+        else -> layout[keyCode]?.alt != null || altModifierMappings.containsKey(keyCode)
+    }
+
+    /**
+     * The text a long press in [longPressMode] puts in place of [typedText], the text the press
+     * of [keyCode] typed; [wasShifted] tells whether Shift applied to that press. [layout] is the
+     * layout the key was typed with. Null when the key has no long-press text in that mode.
+     *
+     * Editors and the quick launcher, which has no editor, resolve long presses through this
+     * function so both give the same text. [symPage] is the SYM page the SYM modes read.
+     */
+    fun resolveLongPressText(
+        keyCode: Int,
+        typedText: String?,
+        wasShifted: Boolean,
+        layout: Map<Int, LayoutMapping> = LayoutMappingRepository.getLayout(),
+        longPressMode: String = currentLongPressMode(),
+        symPage: Int = context?.let { SettingsManager.resolveLongPressSymPage(it, longPressMode) } ?: 1
+    ): String? {
+        val text = when (longPressMode) {
+            "variations" -> {
+                if (typedText.isNullOrEmpty()) return null
+                val baseChar = typedText[0]
+                val lookupChar = if (wasShifted && baseChar.isLowerCase()) {
+                    baseChar.uppercaseChar()
+                } else if (!wasShifted && baseChar.isUpperCase()) {
+                    baseChar.lowercaseChar()
+                } else {
+                    baseChar
+                }
+                context?.let { ctx ->
+                    VariationRepository.loadVariations(
+                        assets = ctx.assets,
+                        context = ctx,
+                        activeLayoutName = activeLayoutNameProvider?.invoke()
+                    )[lookupChar]
+                }?.firstOrNull()
+            }
+
+            "sym", "sym_symbols", "sym_emoji" -> {
+                if (symPage == 1) {
+                    if (wasShifted && symKeyMapUppercase.containsKey(keyCode)) {
+                        symKeyMapUppercase[keyCode]
+                    } else {
+                        symKeyMap[keyCode]
+                    }
+                } else {
+                    if (wasShifted && symKeyMap2Uppercase.containsKey(keyCode)) {
+                        symKeyMap2Uppercase[keyCode]
+                    } else {
+                        symKeyMap2[keyCode]
+                    }
+                }
+            }
+
+            // Long press with Shift toggles case: uppercase from the layout (always use JSON for
+            // mapped keys), or lowercase when the typed letter is already uppercase
+            // (auto-capitalized, one-shot Shift, Caps Lock).
+            "shift" -> if (layout.containsKey(keyCode)) {
+                resolveShiftLongPressText(keyCode, typedText, layout)
+            } else if (!typedText.isNullOrEmpty() && typedText[0].isLetter()) {
+                // Fallback for unmapped keys only: use Kotlin case conversion.
+                resolveShiftLongPressText(keyCode, typedText, layout) ?: typedText.uppercase()
+            } else {
+                null
+            }
+
+            // Long press with Alt: use existing Alt mapping (default).
+            else -> layout[keyCode]?.alt ?: altModifierMappings[keyCode]
+        }
+        return text?.takeIf { it.isNotEmpty() }
+    }
+
     private fun scheduleLongPress(
         keyCode: Int,
         inputConnection: InputConnection
     ) {
         reloadLongPressThreshold()
 
-        val longPressMode = context?.let {
-            SettingsManager.getLongPressModifier(it)
-        } ?: "alt"
+        val longPressMode = currentLongPressMode()
 
         val cycleNext = context?.let(SettingsManager::getLongPressCycleNext)
         if (cycleNext != null) {
@@ -472,109 +658,93 @@ class AlternateCharacterManager(
             return
         }
 
+        val traceGeneration = longPressTrace.scheduled(keyCode, longPressThreshold, longPressMode)
         val runnable = Runnable {
-            if (pressedKeys.containsKey(keyCode)) {
-                val insertedChar = insertedNormalChars[keyCode]
+            longPressTrace.fired(traceGeneration, pressDeviceIds.containsKey(keyCode))
+            if (!pressDeviceIds.containsKey(keyCode)) return@Runnable
+            val insertedChar = insertedNormalChars[keyCode]
+            val layout = LayoutMappingRepository.getLayout()
+            val replacement = resolveLongPressText(
+                keyCode = keyCode,
+                typedText = insertedChar,
+                wasShifted = keyPressWasShifted[keyCode] ?: false,
+                layout = layout,
+                longPressMode = longPressMode,
+                // The SYM page follows the setting when the long press fires.
+                symPage = context?.let(SettingsManager::resolveLongPressSymPage) ?: 1
+            ) ?: return@Runnable
 
-                when (longPressMode) {
-                    "variations" -> {
-                        if (!insertedChar.isNullOrEmpty()) {
-                            val wasShifted = keyPressWasShifted[keyCode] ?: false
-                            val baseChar = insertedChar[0]
-                            val lookupChar = if (wasShifted && baseChar.isLowerCase()) {
-                                baseChar.uppercaseChar()
-                            } else if (!wasShifted && baseChar.isUpperCase()) {
-                                baseChar.lowercaseChar()
-                            } else {
-                                baseChar
-                            }
-
-                            val variations = context?.let { ctx ->
-                                VariationRepository.loadVariations(
-                                    assets = ctx.assets,
-                                    context = ctx,
-                                    activeLayoutName = activeLayoutNameProvider?.invoke()
-                                )[lookupChar]
-                            }
-                            if (!variations.isNullOrEmpty()) {
-                                val firstVariation = variations.first()
-                                val outcome = replaceInsertedText(
-                                    keyCode = keyCode,
-                                    inputConnection = inputConnection,
-                                    insertedText = insertedChar,
-                                    replacement = firstVariation,
-                                    commitAtCursor = null
-                                )
-                                finishLongPress(keyCode, outcome, firstVariation, "Variations")
-                            }
-                        }
-                    }
-
-                    "sym", "sym_symbols", "sym_emoji" -> {
-                        val page = context?.let(SettingsManager::resolveLongPressSymPage) ?: 1
-                        val wasShifted = keyPressWasShifted[keyCode] ?: false
-                        val symChar = if (page == 1) {
-                            if (wasShifted && symKeyMapUppercase.containsKey(keyCode)) {
-                                symKeyMapUppercase[keyCode]
-                            } else {
-                                symKeyMap[keyCode]
-                            }
-                        } else {
-                            if (wasShifted && symKeyMap2Uppercase.containsKey(keyCode)) {
-                                symKeyMap2Uppercase[keyCode]
-                            } else {
-                                symKeyMap2[keyCode]
-                            }
-                        }
-
-                        if (!symChar.isNullOrEmpty()) {
-                            val outcome = replaceInsertedText(keyCode, inputConnection, insertedChar, symChar) {
-                                commitSymbolAtCursor(symChar, inputConnection, "Sym")
-                            }
-                            finishLongPress(keyCode, outcome, symChar, "Sym")
-                        }
-                    }
-
-                    "shift" -> {
-                        // Long press with Shift toggles case: uppercase from the layout (always use
-                        // JSON for mapped keys), or lowercase when the typed letter is already
-                        // uppercase (auto-capitalized, one-shot Shift, Caps Lock).
-                        if (LayoutMappingRepository.isMapped(keyCode)) {
-                            val shiftChar = resolveShiftLongPressText(keyCode, insertedChar)
-                            if (shiftChar != null) {
-                                val outcome = replaceInsertedText(keyCode, inputConnection, insertedChar, shiftChar) {
-                                    handleBoundaryTextBeforeCommit(shiftChar, inputConnection) ||
-                                        inputConnection.commitText(shiftChar, 1)
-                                }
-                                finishLongPress(keyCode, outcome, shiftChar, "Shift")
-                            }
-                        } else if (insertedChar != null && insertedChar.isNotEmpty() && insertedChar[0].isLetter()) {
-                            // Fallback for unmapped keys only: use Kotlin case conversion.
-                            val shiftChar = resolveShiftLongPressText(keyCode, insertedChar) ?: insertedChar.uppercase()
-                            val outcome = replaceInsertedText(keyCode, inputConnection, insertedChar, shiftChar) {
-                                inputConnection.commitText(shiftChar, 1)
-                            }
-                            finishLongPress(keyCode, outcome, shiftChar, "Shift (fallback)")
-                        }
-                    }
-
-                    else -> {
-                        // Long press with Alt: use existing Alt mapping (default).
-                        val altChar = getAltModifierMappings()[keyCode]
-
-                        if (!altChar.isNullOrEmpty()) {
-                            val outcome = replaceInsertedText(keyCode, inputConnection, insertedChar, altChar) {
-                                commitSymbolAtCursor(altChar, inputConnection, "Alt")
-                            }
-                            finishLongPress(keyCode, outcome, altChar, "Alt")
-                        }
-                    }
-                }
+            val replaced = replaceInsertedText(keyCode, inputConnection, insertedChar, replacement, longPressMode)
+            if (replaced && longPressMode == "variations") {
+                DeferredPunctuationSpaceTracker.onTextReplaced(inputConnection)
             }
+            finishLongPress(keyCode, replaced, replacement, longPressMode)
         }
 
         longPressRunnables[keyCode] = runnable
         handler.postDelayed(runnable, longPressThreshold)
+    }
+
+    private fun finishLongPress(keyCode: Int, replaced: Boolean, replacement: String, label: String) {
+        longPressRunnables.remove(keyCode)
+        if (!replaced) return // Key-up still reports the original letter.
+        onLongPressApplied?.invoke(keyCode)
+        longPressActivated[keyCode] = true
+        insertedNormalChars.remove(keyCode)
+        keyPressWasShifted.remove(keyCode)
+        Log.d(TAG, "Long press $label per keyCode $keyCode -> $replacement")
+        replacement.firstOrNull()?.let { onAltCharInserted?.invoke(it) }
+    }
+
+    /**
+     * Commits a long-press symbol at the cursor with the same boundary and spacing rules as
+     * typing. A handled spacing/boundary request is successful only if its commit was accepted.
+     */
+    private fun commitSymbolAtCursor(text: String, inputConnection: InputConnection, label: String): Boolean {
+        var commitAccepted: Boolean? = null
+        val trackedConnection = object : InputConnectionWrapper(inputConnection, false) {
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean =
+                super.commitText(text, newCursorPosition).also { commitAccepted = it }
+        }
+        // An unhandled boundary can still prepare spacing before the actual symbol is committed.
+        if (handleBoundaryTextBeforeCommit(text, trackedConnection)) {
+            return commitAccepted == true
+        }
+        if (commitAccepted == false) return false
+        commitAccepted = null
+
+        val frenchSpacedPunctuation = text.length == 1 &&
+            context?.let { SettingsManager.shouldApplyFrenchPunctuationSpacing(it) } == true &&
+            rocks.pkb.plektra.core.Punctuation.commitFrenchSpacedPunctuation(trackedConnection, text[0])
+        if (frenchSpacedPunctuation || commitAccepted != null) {
+            Log.d(TAG, "Long press $label French spacing for '$text': accepted=$commitAccepted")
+            return commitAccepted == true
+        }
+
+        if (text[0] in autoSpacePunctuation() &&
+            AutoSpaceTracker.replaceAutoSpaceWithPunctuation(trackedConnection, text)
+        ) {
+            Log.d(TAG, "Long press $label auto-space replacement for '$text': accepted=$commitAccepted")
+            return commitAccepted == true
+        }
+
+        AutoSpaceTracker.clear()
+        return inputConnection.commitText(text, 1)
+    }
+
+    /**
+     * Whether committing [text] at the cursor can run typing rules (boundary handling,
+     * French spacing, auto-space replacement) that a plain replacement would skip.
+     */
+    private fun followsCursorTypingRules(text: String): Boolean {
+        if (text.length != 1) return false
+        val char = text[0]
+        val boundary = rocks.pkb.plektra.core.Punctuation.normalizeApostrophe(char)
+        return (onBoundaryTextRequested != null && boundary != '\'' &&
+            boundary in rocks.pkb.plektra.core.Punctuation.BOUNDARY) ||
+            char in autoSpacePunctuation() ||
+            (char in rocks.pkb.plektra.core.Punctuation.FRENCH_SPACED_PUNCTUATION &&
+                context?.let { SettingsManager.shouldApplyFrenchPunctuationSpacing(it) } == true)
     }
 
     /**
@@ -599,7 +769,7 @@ class AlternateCharacterManager(
     ) {
         val runnable = object : Runnable {
             override fun run() {
-                if (!pressedKeys.containsKey(keyCode)) return
+                if (!pressDeviceIds.containsKey(keyCode)) return
                 val cycle = longPressCycles[keyCode]
                     ?: startLongPressCycle(keyCode, inputConnection, modes, end)
                 if (cycle == null || !advanceLongPressCycle(keyCode, cycle)) {
@@ -660,7 +830,7 @@ class AlternateCharacterManager(
         if (other != "variations" && other != "sym" && other != "sym_symbols" && other != "sym_emoji") {
             return null
         }
-        val toggled = resolveShiftLongPressText(keyCode, original)?.takeIf { it.isNotEmpty() } ?: return null
+        val toggled = resolveShiftLongPressText(keyCode, original, LayoutMappingRepository.getLayout())?.takeIf { it.isNotEmpty() } ?: return null
         return resolveLongPressCandidate(other, keyCode, toggled, wasShifted = toggled[0].isUpperCase())
     }
 
@@ -674,7 +844,8 @@ class AlternateCharacterManager(
         }
         val next = cycle.steps[nextIndex]
         if (next != cycle.displayed) {
-            val replaced = replaceInsertedTextWithVariation(
+            val replaced = replaceLongPressCycleText(
+                keyCode = keyCode,
                 inputConnection = cycle.inputConnection,
                 expectedText = cycle.displayed,
                 anchor = cycle.anchor,
@@ -703,15 +874,27 @@ class AlternateCharacterManager(
 
     private fun finishLongPressCycle(keyCode: Int, cycle: LongPressCycle) {
         val text = cycle.displayed
+        val inputConnection = cycle.inputConnection
+        val snapshot = readEditorSnapshot(inputConnection, SNAPSHOT_HINT_MAX_CHARS) ?: return
+        val target = resolveImmediatelyPrecedingTarget(snapshot, text) ?: return
+        cycle.anchor?.let { anchor ->
+            if (anchor.inputConnection !== inputConnection ||
+                target.first != anchor.targetStart || target.second != anchor.targetEnd
+            ) return
+            // A bounded snapshot may start later than the original anchor's text window.
+            val sharedStart = maxOf(snapshot.textStart, anchor.textStart)
+            val currentPrefix = snapshot.text.substring(
+                sharedStart - snapshot.textStart,
+                target.second - snapshot.textStart
+            )
+            if (currentPrefix != anchor.prefixThroughTarget.substring(sharedStart - anchor.textStart)) return
+        }
         if (text == cycle.original) {
             onNormalCharCommitted?.invoke(text)
             return
         }
-        val inputConnection = cycle.inputConnection
         val isPunctuation = text.length == 1 && !text[0].isLetterOrDigit() && !text[0].isWhitespace()
-        val shownBeforeCursor = isPunctuation && readEditorSnapshot(inputConnection, SNAPSHOT_HINT_MAX_CHARS)
-            ?.let { resolveImmediatelyPrecedingTarget(it, text) } != null
-        if (shownBeforeCursor) {
+        if (isPunctuation) {
             // Re-commit punctuation through the Alt path so boundary handling,
             // French spacing and auto-space replacement apply to the final choice.
             // One batch edit, so editors that honour it report a single selection
@@ -719,7 +902,10 @@ class AlternateCharacterManager(
             // cursor move and drop a deferred punctuation space).
             inputConnection.beginBatchEdit()
             try {
-                inputConnection.deleteSurroundingText(text.length, 0)
+                // Only re-commit through the Alt path when the deletion was accepted;
+                // otherwise the punctuation is still there and a re-commit would duplicate
+                // it and arm spacing for an edit that never happened.
+                if (!inputConnection.deleteSurroundingText(text.length, 0)) return
                 handleAltCombination(
                     keyCode = keyCode,
                     inputConnection = inputConnection,
@@ -776,89 +962,33 @@ class AlternateCharacterManager(
                 }
             }
             // Toggles case, so an auto-capitalized T steps to t rather than repeating T.
-            "shift" -> resolveShiftLongPressText(keyCode, insertedChar)
-            else -> altModifierMappings[keyCode]
+            "shift" -> resolveShiftLongPressText(keyCode, insertedChar, LayoutMappingRepository.getLayout())
+            else -> getAltModifierMappings()[keyCode]
         }
     }
 
     /**
-     * Ends a long press as [outcome] reports it. Only a replacement activates it and reports
-     * the alternate character. Unchanged text stays the key's own, which key-up reports as
-     * a normally committed character; text the editor removed without taking the
-     * replacement is reported as neither.
+     * Replaces the text the cycle currently shows with [variation] at its anchored range.
+     * A cycle step moves both the shown text and its anchor on every step, so it resolves
+     * and replaces the range itself instead of going through [replaceInsertedText].
      */
-    private fun finishLongPress(keyCode: Int, outcome: ReplacementOutcome, replacement: String, label: String) {
-        longPressRunnables.remove(keyCode)
-        when (outcome) {
-            ReplacementOutcome.UNCHANGED -> {
-                Log.d(TAG, "Skipped $label long press for keyCode $keyCode: text not replaced")
-                return
-            }
-            ReplacementOutcome.REMOVED -> {
-                Log.w(TAG, "$label long press for keyCode $keyCode: editor removed the text but rejected '$replacement'")
-                longPressActivated[keyCode] = true
-                insertedNormalChars.remove(keyCode)
-                keyPressWasShifted.remove(keyCode)
-                return
-            }
-            ReplacementOutcome.REPLACED -> Unit
-        }
-        longPressActivated[keyCode] = true
-        insertedNormalChars.remove(keyCode)
-        keyPressWasShifted.remove(keyCode)
-        Log.d(TAG, "Long press $label per keyCode $keyCode -> $replacement")
-        replacement.firstOrNull()?.let { onAltCharInserted?.invoke(it) }
-    }
-
-    /**
-     * Commits a long-press symbol at the cursor with the same boundary and spacing rules as
-     * typing. A handled spacing/boundary request is successful only if its commit was accepted.
-     */
-    private fun commitSymbolAtCursor(text: String, inputConnection: InputConnection, label: String): Boolean {
-        var commitAccepted: Boolean? = null
-        val trackedConnection = object : InputConnectionWrapper(inputConnection, false) {
-            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean =
-                super.commitText(text, newCursorPosition).also { commitAccepted = it }
-        }
-        // An unhandled boundary can still prepare spacing before the actual symbol is committed.
-        if (handleBoundaryTextBeforeCommit(text, trackedConnection)) {
-            return commitAccepted == true
-        }
-        if (commitAccepted == false) return false
-        commitAccepted = null
-
-        val frenchSpacedPunctuation = text.length == 1 &&
-            context?.let { SettingsManager.shouldApplyFrenchPunctuationSpacing(it) } == true &&
-            rocks.pkb.plektra.core.Punctuation.commitFrenchSpacedPunctuation(trackedConnection, text[0])
-        if (frenchSpacedPunctuation || commitAccepted != null) {
-            Log.d(TAG, "Long press $label French spacing for '$text': accepted=$commitAccepted")
-            return commitAccepted == true
-        }
-
-        if (text[0] in autoSpacePunctuation() &&
-            AutoSpaceTracker.replaceAutoSpaceWithPunctuation(trackedConnection, text)
-        ) {
-            Log.d(TAG, "Long press $label auto-space replacement for '$text': accepted=$commitAccepted")
-            return commitAccepted == true
-        }
-
-        AutoSpaceTracker.clear()
-        return inputConnection.commitText(text, 1)
-    }
-
-    /**
-     * Whether committing [text] at the cursor can run typing rules (boundary handling,
-     * French spacing, auto-space replacement) that a plain replacement would skip.
-     */
-    private fun followsCursorTypingRules(text: String): Boolean {
-        if (text.length != 1) return false
-        val char = text[0]
-        val boundary = rocks.pkb.plektra.core.Punctuation.normalizeApostrophe(char)
-        return (onBoundaryTextRequested != null && boundary != '\'' &&
-            boundary in rocks.pkb.plektra.core.Punctuation.BOUNDARY) ||
-            char in autoSpacePunctuation() ||
-            (char in rocks.pkb.plektra.core.Punctuation.FRENCH_SPACED_PUNCTUATION &&
-                context?.let { SettingsManager.shouldApplyFrenchPunctuationSpacing(it) } == true)
+    private fun replaceLongPressCycleText(
+        keyCode: Int,
+        inputConnection: InputConnection,
+        expectedText: String,
+        anchor: InsertedTextAnchor?,
+        variation: String
+    ): Boolean {
+        if (expectedText.isEmpty() || variation.isEmpty()) return false
+        val snapshot = readEditorSnapshot(inputConnection) ?: return false
+        val range = if (anchor != null) {
+            resolveAnchoredTarget(inputConnection, snapshot, anchor)
+        } else {
+            resolveImmediatelyPrecedingTarget(snapshot, expectedText)
+        } ?: return false
+        if (!replaceTarget(inputConnection, snapshot, range, variation)) return false
+        shiftPendingAnchors(inputConnection, range, variation, keyCode)
+        return true
     }
 
     private data class EditorSnapshot(
@@ -882,22 +1012,12 @@ class AlternateCharacterManager(
         /** A readable editor shows the inserted text at this range. */
         data class Located(val start: Int, val end: Int, val snapshot: EditorSnapshot) : InsertedTextTarget
 
-        /**
-         * The editor gives no snapshot, so no absolute range: the text before the cursor
-         * either matches the inserted text ([verified]) or is not readable at all (null).
-         */
-        data class BeforeCursor(val verified: Boolean) : InsertedTextTarget
+        /** Without offsets only a live composition can safely identify the letter. */
+        data object BeforeCursor : InsertedTextTarget
 
         /** Readable editor state shows the inserted text is not where it was put. */
         data object Refuted : InsertedTextTarget
     }
-
-    /**
-     * What a long-press replacement did to the editor. The input connection has no
-     * transaction with rollback, so a deletion it accepted stays when it then rejects the
-     * replacement ([REMOVED]); edits that can avoid that replace the range in one commit.
-     */
-    private enum class ReplacementOutcome { REPLACED, UNCHANGED, REMOVED }
 
     private fun captureInsertedTextAnchor(
         inputConnection: InputConnection,
@@ -925,84 +1045,133 @@ class AlternateCharacterManager(
         )
     }
 
-    /**
-     * Replaces the whole text this key press inserted with [replacement], so multi-character
-     * outputs (Uyghur لا) and surrogate pairs are replaced as one unit.
-     *
-     * A range a readable editor still shows is replaced in place with one commit through a
-     * composing region, also when text was typed after it; the selection moves with it.
-     * Only a replacement that typing rules may rewrite at the cursor (see
-     * [followsCursorTypingRules]) and an editor without a readable snapshot go through
-     * [commitAtCursor] after deleting the inserted length before the cursor. Without
-     * [commitAtCursor] those cases are left unchanged. Nothing is changed when readable
-     * editor state contradicts the insertion; only an editor that offers no readable text
-     * at all gets the deletion unverified.
-     */
     private fun replaceInsertedText(
         keyCode: Int,
         inputConnection: InputConnection,
         insertedText: String?,
         replacement: String,
-        commitAtCursor: (() -> Boolean)?
-    ): ReplacementOutcome {
+        mode: String
+    ): Boolean {
         val anchor = insertedTextAnchors.remove(keyCode)
-        if (replacement.isEmpty()) return ReplacementOutcome.UNCHANGED
-        if (insertedText.isNullOrEmpty()) {
-            // The key press inserted nothing (Alt/Sym-only key): just commit.
-            return if (commitAtCursor?.invoke() == true) ReplacementOutcome.REPLACED else ReplacementOutcome.UNCHANGED
+        fun commit(editor: InputConnection): Boolean = when (mode) {
+            "shift" -> handleBoundaryTextBeforeCommit(replacement, editor) || editor.commitText(replacement, 1)
+            "variations" -> editor.commitText(replacement, 1)
+            else -> commitSymbolAtCursor(replacement, editor, mode)
+        }
+        if (insertedText.isNullOrEmpty()) return commit(inputConnection)
+
+        val target = resolveInsertedTextTarget(inputConnection, insertedText, anchor, cursorFallbackKey == keyCode)
+        if (target === InsertedTextTarget.Refuted) return false
+        val located = target as? InsertedTextTarget.Located
+        if (located == null && composingEditor !== inputConnection &&
+            multiTapOwner?.ownsHeldComposition(inputConnection, keyCode, insertedText) != true
+        ) return false
+
+        fun replace(extra: Int, output: String): Boolean {
+            if (located == null) {
+                // A live composition owns only this letter, never a preceding space.
+                return extra == 0 && inputConnection.commitText(output, 1)
+            }
+            val range = located.start - extra to located.end
+            if (range.first < located.snapshot.textStart) return false
+            if (!replaceTarget(inputConnection, located.snapshot, range, output)) return false
+            shiftPendingAnchors(inputConnection, range, output, keyCode)
+            return true
         }
 
-        return when (val target = resolveInsertedTextTarget(inputConnection, insertedText, anchor)) {
-            InsertedTextTarget.Refuted -> ReplacementOutcome.UNCHANGED
-            is InsertedTextTarget.BeforeCursor -> if (commitAtCursor == null) {
-                ReplacementOutcome.UNCHANGED
-            } else {
-                deleteBeforeCursorAndCommit(inputConnection, insertedText.length, commitAtCursor)
-            }
-            is InsertedTextTarget.Located -> {
-                val range = target.start to target.end
-                val atCursor = target.end == target.snapshot.selectionStart
-                val outcome = if (commitAtCursor != null && atCursor && followsCursorTypingRules(replacement)) {
-                    deleteBeforeCursorAndCommit(inputConnection, insertedText.length, commitAtCursor)
-                } else {
-                    replaceTarget(inputConnection, target.snapshot, range, replacement)
-                }
-                when (outcome) {
-                    ReplacementOutcome.REPLACED -> shiftPendingAnchors(inputConnection, range, replacement)
-                    ReplacementOutcome.REMOVED -> shiftPendingAnchors(inputConnection, range, "")
-                    ReplacementOutcome.UNCHANGED -> Unit
-                }
-                outcome
-            }
-        }
+        if (mode == "variations" || !followsCursorTypingRules(replacement) ||
+            (located != null && located.end != located.snapshot.selectionStart)
+        ) return replace(0, replacement)
+
+        // Spacing and boundary callbacks must see the prefix before the held letter.
+        // Fold a preparatory space or a rewritten suffix into the same editor commit.
+        val boundary = BoundaryReplacement(inputConnection, insertedText.length, located, replacement, ::replace)
+        val hadAutoSpace = AutoSpaceTracker.isPending()
+        commit(boundary)
+        if (!boundary.accepted && hadAutoSpace) AutoSpaceTracker.markAutoSpace()
+        return boundary.accepted
     }
 
-    private fun deleteBeforeCursorAndCommit(
-        inputConnection: InputConnection,
-        length: Int,
-        commitAtCursor: () -> Boolean
-    ): ReplacementOutcome {
-        inputConnection.beginBatchEdit()
-        try {
-            if (!inputConnection.deleteSurroundingText(length, 0)) return ReplacementOutcome.UNCHANGED
-            return if (commitAtCursor()) ReplacementOutcome.REPLACED else ReplacementOutcome.REMOVED
-        } finally {
-            inputConnection.endBatchEdit()
+    private class BoundaryReplacement(
+        editor: InputConnection,
+        private val length: Int,
+        private val target: InsertedTextTarget.Located?,
+        private val punctuation: String,
+        private val replace: (Int, String) -> Boolean
+    ) : InputConnectionWrapper(editor, false) {
+        private var extra = 0
+        private var pending = ""
+        private var attempted = false
+        var accepted = false
+            private set
+
+        override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence? {
+            val prefix = if (target != null) {
+                val end = target.start - target.snapshot.textStart
+                target.snapshot.text.substring((end - extra - n).coerceAtLeast(0), end)
+            } else {
+                val count = n.coerceAtMost(Int.MAX_VALUE - length)
+                super.getTextBeforeCursor(count + length, flags)?.toString()?.dropLast(length) ?: return null
+            }
+            return (prefix.dropLast(extra) + pending).takeLast(n)
+        }
+
+        override fun getSurroundingText(beforeLength: Int, afterLength: Int, flags: Int) = null
+
+        override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): android.view.inputmethod.ExtractedText? {
+            val snapshot = target?.snapshot ?: return null
+            return android.view.inputmethod.ExtractedText().apply {
+                val prefix = getTextBeforeCursor(snapshot.text.length + pending.length, 0) ?: ""
+                text = prefix
+                startOffset = snapshot.textStart
+                selectionStart = prefix.length
+                selectionEnd = selectionStart
+            }
+        }
+
+        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            if (afterLength != 0 || beforeLength < 0 || attempted) return false
+            if (target != null && beforeLength > target.start - target.snapshot.textStart - extra + pending.length) return false
+            val removed = minOf(beforeLength, pending.length)
+            pending = pending.dropLast(removed)
+            extra += beforeLength - removed
+            return true
+        }
+
+        override fun setComposingRegion(start: Int, end: Int): Boolean {
+            val cursor = target?.start ?: return false
+            return end == cursor + pending.length && deleteSurroundingText(end - start, 0)
+        }
+
+        override fun finishComposingText() = true
+
+        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            if (attempted || text == null || newCursorPosition != 1) return false
+            // After an existing comma the space itself is the requested edit. Other
+            // boundaries can prepare a space before committing their actual punctuation.
+            if (text.toString() == " " && punctuation != ",") {
+                pending += " "
+                return true
+            }
+            attempted = true
+            accepted = replace(extra, pending + text)
+            return accepted
         }
     }
 
     private fun resolveInsertedTextTarget(
         inputConnection: InputConnection,
         expectedText: String,
-        anchor: InsertedTextAnchor?
+        anchor: InsertedTextAnchor?,
+        allowCursorFallback: Boolean
     ): InsertedTextTarget {
         val snapshot = readEditorSnapshot(inputConnection)
+        if (!allowCursorFallback && (anchor == null || snapshot == null)) return InsertedTextTarget.Refuted
         if (snapshot == null) {
             // Null means unknown; readable text, even empty, has to show the inserted text.
             val before = inputConnection.getTextBeforeCursor(expectedText.length, 0)?.toString()
             return when (before) {
-                null -> InsertedTextTarget.BeforeCursor(verified = false)
-                expectedText -> InsertedTextTarget.BeforeCursor(verified = true)
+                null, expectedText -> InsertedTextTarget.BeforeCursor
                 else -> InsertedTextTarget.Refuted
             }
         }
@@ -1027,9 +1196,11 @@ class AlternateCharacterManager(
     private fun shiftPendingAnchors(
         inputConnection: InputConnection,
         range: Pair<Int, Int>,
-        replacement: String
+        replacement: String,
+        replacingKeyCode: Int? = null
     ) {
         val lengthDelta = replacement.length - (range.second - range.first)
+        onAnchoredReplacement?.invoke(inputConnection, range, lengthDelta)
         for ((key, anchor) in insertedTextAnchors) {
             if (anchor.inputConnection !== inputConnection || anchor.targetEnd <= range.first) continue
             val relativeStart = range.first - anchor.textStart
@@ -1039,6 +1210,26 @@ class AlternateCharacterManager(
                 continue
             }
             insertedTextAnchors[key] = anchor.copy(
+                targetStart = anchor.targetStart + lengthDelta,
+                targetEnd = anchor.targetEnd + lengthDelta,
+                prefixThroughTarget = anchor.prefixThroughTarget.replaceRange(relativeStart, relativeEnd, replacement)
+            )
+        }
+        // A cycle that already started keeps its own anchor copy, so move it with this
+        // edit too; otherwise a further replacement by another held key leaves it stale
+        // and stops the cycle even though its text still exists. The replacing cycle
+        // updates its own anchor after this returns, so it is excluded here.
+        for ((key, cycle) in longPressCycles) {
+            if (key == replacingKeyCode) continue
+            val anchor = cycle.anchor ?: continue
+            if (anchor.inputConnection !== inputConnection || anchor.targetEnd <= range.first) continue
+            val relativeStart = range.first - anchor.textStart
+            val relativeEnd = range.second - anchor.textStart
+            if (anchor.targetStart < range.second || relativeStart < 0) {
+                cycle.anchor = null
+                continue
+            }
+            cycle.anchor = anchor.copy(
                 targetStart = anchor.targetStart + lengthDelta,
                 targetEnd = anchor.targetEnd + lengthDelta,
                 prefixThroughTarget = anchor.prefixThroughTarget.replaceRange(relativeStart, relativeEnd, replacement)
@@ -1056,45 +1247,25 @@ class AlternateCharacterManager(
         snapshot: EditorSnapshot,
         target: Pair<Int, Int>,
         replacement: String
-    ): ReplacementOutcome {
+    ): Boolean {
         val selectionStart = snapshot.selectionStart
         val selectionEnd = snapshot.selectionEnd
         val lengthDelta = replacement.length - (target.second - target.first)
         inputConnection.beginBatchEdit()
         try {
             inputConnection.finishComposingText()
-            if (!inputConnection.setComposingRegion(target.first, target.second)) return ReplacementOutcome.UNCHANGED
-            if (!inputConnection.commitText(replacement, 1)) return ReplacementOutcome.UNCHANGED
+            if (!inputConnection.setComposingRegion(target.first, target.second)) return false
+            if (!inputConnection.commitText(replacement, 1)) return false
             inputConnection.finishComposingText()
             inputConnection.setSelection(
                 adjustSelectionAfterReplacement(selectionStart, target, lengthDelta, replacement.length),
                 adjustSelectionAfterReplacement(selectionEnd, target, lengthDelta, replacement.length)
             )
-            return ReplacementOutcome.REPLACED
+            return true
         } finally {
             inputConnection.finishComposingText()
             inputConnection.endBatchEdit()
         }
-    }
-
-    /**
-     * One step of a long-press cycle: replaces the text the cycle currently shows with
-     * [variation], in place, when the editor still shows it. False when it changed.
-     */
-    private fun replaceInsertedTextWithVariation(
-        inputConnection: InputConnection,
-        expectedText: String,
-        anchor: InsertedTextAnchor?,
-        variation: String
-    ): Boolean {
-        if (expectedText.isEmpty() || variation.isEmpty()) return false
-        val snapshot = readEditorSnapshot(inputConnection) ?: return false
-        val target = if (anchor != null) {
-            resolveAnchoredTarget(inputConnection, snapshot, anchor)
-        } else {
-            resolveImmediatelyPrecedingTarget(snapshot, expectedText)
-        } ?: return false
-        return replaceTarget(inputConnection, snapshot, target, variation) == ReplacementOutcome.REPLACED
     }
 
     private fun resolveAnchoredTarget(
@@ -1130,16 +1301,21 @@ class AlternateCharacterManager(
     }
 
     private fun readEditorSnapshot(inputConnection: InputConnection, hintMaxChars: Int = 0): EditorSnapshot? {
-        val request = ExtractedTextRequest().apply { this.hintMaxChars = hintMaxChars }
-        val extracted = inputConnection.getExtractedText(request, 0) ?: return null
-        val text = extracted.text?.toString() ?: return null
-        if (extracted.selectionStart < 0 || extracted.selectionEnd < 0) return null
-        return EditorSnapshot(
-            text = text,
-            textStart = extracted.startOffset,
-            selectionStart = extracted.startOffset + extracted.selectionStart,
-            selectionEnd = extracted.startOffset + extracted.selectionEnd
-        )
+        fun snapshot(text: CharSequence?, offset: Int, start: Int, end: Int): EditorSnapshot? {
+            if (text == null || offset !in 0..(Int.MAX_VALUE - text.length) ||
+                start !in 0..text.length || end !in 0..text.length
+            ) return null
+            return EditorSnapshot(text.toString(), offset, offset + start, offset + end)
+        }
+
+        val extracted = inputConnection.getExtractedText(ExtractedTextRequest().apply { this.hintMaxChars = hintMaxChars }, 0)
+        if (extracted != null) {
+            snapshot(extracted.text, extracted.startOffset, extracted.selectionStart, extracted.selectionEnd)
+                ?.let { return it }
+        }
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return null
+        val window = inputConnection.getSurroundingText(256, 0, 0) ?: return null
+        return snapshot(window.text, window.offset, window.selectionStart, window.selectionEnd)
     }
 
     private fun adjustSelectionAfterReplacement(

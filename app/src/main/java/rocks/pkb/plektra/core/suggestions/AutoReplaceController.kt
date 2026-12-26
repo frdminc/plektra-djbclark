@@ -3,7 +3,10 @@ package rocks.pkb.plektra.core.suggestions
 import android.view.KeyEvent
 import android.view.inputmethod.InputConnection
 import rocks.pkb.plektra.core.AutoSpaceTracker
+import rocks.pkb.plektra.core.CursorEdit
 import rocks.pkb.plektra.core.Punctuation
+import rocks.pkb.plektra.core.tryReplaceBeforeCursor
+import rocks.pkb.plektra.core.replaceBeforeCursor
 import android.util.Log
 import java.text.Normalizer
 import java.util.Locale
@@ -18,7 +21,14 @@ class AutoReplaceController(
     private val exactReplacementProvider: ((String, Char?) -> String?)? = null,
     private val accentPromotionAllowed: (String, Boolean) -> Boolean = { word, personalized ->
         repository.getExactWordFrequency(word, personalized) == 0
-    }
+    },
+    private val wordAnalyzer: WordAnalyzer? = null,
+    private val localeProvider: () -> Locale = { Locale.GERMAN },
+    private val keyboardLayoutProvider: () -> String = { "qwertz" },
+    private val contextSnapshotProvider: () -> Pair<String, String> = { "ime-autoreplace" to "" },
+    private val cachedCompoundAnalysisProvider: (String) -> WordAnalysisResult? = { null },
+    private val frenchRepositoryProvider: () -> DictionaryRepository? = { null },
+    private val secondaryGermanRepositoryProvider: () -> DictionaryRepository? = { null }
 ) {
     private fun triggerFromBoundaryChar(boundaryChar: Char?): DebugCaptureStore.AutoCorrectionTrigger {
         return when (boundaryChar) {
@@ -40,11 +50,14 @@ class AutoReplaceController(
     public data class ReplaceResult(
         val replaced: Boolean,
         val committed: Boolean,
-        val replacement: String? = null
+        val replacement: String? = null,
+        /** No commit was attempted because the editor could not delimit the original word. */
+        val replacementUnavailable: Boolean = false
     )
 
     companion object {
-        internal data class ApostropheSplit(val prefix: String, val root: String)
+        private val FRENCH_ELISIONS = setOf("l'", "d'", "j'", "qu'", "c'", "s'", "n'", "m'", "t'")
+        internal data class ApostropheSplit(val prefix: String, val root: String, val originalPrefix: String)
 
         internal fun normalizeApostrophes(input: String): String {
             return WordNormalization.normalizeApostrophes(input)
@@ -74,7 +87,7 @@ class AutoReplaceController(
                     isSupportedApostrophePrefix(prefixRaw) &&
                     prefixRaw.all { it.isLetter() }
             val isRootOk = root.length >= 3 && root.all { it.isLetter() }
-            return if (isPrefixOk && isRootOk) ApostropheSplit(prefix, root) else null
+            return if (isPrefixOk && isRootOk) ApostropheSplit(prefix, root, word.substring(0, idx + 1)) else null
         }
 
         private fun isSupportedApostrophePrefix(prefix: String): Boolean {
@@ -255,14 +268,15 @@ class AutoReplaceController(
                 else -> candidate
             }
             val recasedRoot = CasingHelper.applyCasing(rootPart, split.root, forceLeadingCapital = false)
-            return prefix + recasedRoot
+            return split.originalPrefix + recasedRoot
         }
     }
     
     // Track last replacement for undo
     private data class LastReplacement(
         val originalWord: String,
-        val replacedWord: String
+        val committedText: String,
+        val start: Int
     )
     private var lastReplacement: LastReplacement? = null
     private var lastUndoOriginalWord: String? = null
@@ -286,15 +300,45 @@ class AutoReplaceController(
         return false
     }
 
+    // A primary dictionary hit can arrive before the suggestion worker. Secondary German
+    // may veto it even with repairs off, but cannot supply a replacement.
+    private fun secondaryGermanVetoes(word: String, personalized: Boolean): Boolean {
+        if (word.length !in 6..48) return false
+        val german = secondaryGermanRepositoryProvider()?.takeIf { it.isReady } ?: return false
+        val cached = cachedCompoundAnalysisProvider(word)
+        if (cached?.autoReplaceBlocked == true || cached?.verdict == WordVerdict.VALID_COMPOUND) return true
+
+        // A non-blocking cache entry may belong to another language. Require a real
+        // split in German alone, not just a plausible inflection of a single stem.
+        val analysis = wordAnalyzer?.analyzeWordWithSnapshots(
+            word = word,
+            session = AnalysisSessionContext(
+                sessionId = "ime-secondary-de",
+                locale = Locale.GERMAN,
+                usePersonalization = personalized,
+                keyboardLayout = keyboardLayoutProvider(),
+                allowNeuralRerank = false,
+                recognitionOnly = true
+            ),
+            primaryRepository = german,
+            maxCandidates = 1
+        ) ?: return false
+        return analysis.autoReplaceBlocked ||
+            (analysis.verdict == WordVerdict.VALID_COMPOUND && analysis.exactSegments.size >= 2)
+    }
+
     fun handleBoundary(
         keyCode: Int,
         event: KeyEvent?,
         tracker: CurrentWordTracker,
         inputConnection: InputConnection?,
-        boundaryCharOverride: Char? = null
+        boundaryCharOverride: Char? = null,
+        beforeCursor: String? = null
     ): ReplaceResult {
+        // The uncorrected boundary paths have not edited the text since this read.
+        val beforeBoundary = beforeCursor?.takeLast(32) ?: inputConnection?.getTextBeforeCursor(32, 0)?.toString()
         fun ensureTrailingSpace(connection: InputConnection): Boolean {
-            val before = connection.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+            val before = beforeBoundary ?: connection.getTextBeforeCursor(2, 0)?.toString().orEmpty()
             if (before.endsWith(" ")) {
                 return false
             }
@@ -310,26 +354,17 @@ class AutoReplaceController(
         }
 
         fun commitBoundary(connection: InputConnection, boundary: Char, settings: SuggestionSettings): Boolean {
-            if (
-                settings.frenchPunctuationSpacing &&
-                Punctuation.commitFrenchSpacedPunctuation(connection, boundary)
-            ) {
-                return true
+            if (settings.frenchPunctuationSpacing) {
+                Punctuation.tryFrenchSpacing(connection, boundary)?.let { return it }
             }
-            if (
-                settings.commaSpace &&
-                Punctuation.commitCommaSpace(connection, boundary)
-            ) {
-                return true
+            if (settings.commaSpace && boundary == Punctuation.COMMA_SPACE_PUNCTUATION) {
+                return Punctuation.commitCommaSpace(connection, boundary)
             }
             return when (boundary) {
                 ' ' -> ensureTrailingSpace(connection).also { committed ->
                     if (committed) AutoSpaceTracker.markAutoSpace()
                 }
-                else -> {
-                    connection.commitText(boundary.toString(), 1)
-                    true
-                }
+                else -> connection.commitText(boundary.toString(), 1)
             }
         }
 
@@ -348,6 +383,7 @@ class AutoReplaceController(
             return false
         }
 
+        lastReplacement = null
         val unicodeChar = event?.unicodeChar ?: 0
         val boundaryChar = boundaryCharOverride ?: when {
             unicodeChar != 0 -> unicodeChar.toChar()
@@ -371,8 +407,7 @@ class AutoReplaceController(
         }
 
         // If there's a non-word symbol between the last word and cursor (e.g., emoji), skip.
-        val textBefore = inputConnection.getTextBeforeCursor(32, 0)?.toString().orEmpty()
-        if (hasTrailingHardBoundary(textBefore)) {
+        if (hasTrailingHardBoundary(beforeBoundary.orEmpty())) {
             val boundaryCommitted = commitBoundaryAndReset(tracker, inputConnection, boundaryChar, settings)
             DebugCaptureStore.recordAutoCorrectionAttempt(
                 before = tracker.currentWord,
@@ -399,6 +434,35 @@ class AutoReplaceController(
         val lookupWord = apostropheSplit?.root ?: word
         val wordLower = word.lowercase()
 
+        fun commitReplacement(replacement: String, source: String, distance: Int, kind: String): ReplaceResult {
+            val output = Punctuation.withBoundary(
+                replacement, boundaryChar, settings.frenchPunctuationSpacing, settings.commaSpace
+            )
+            val edit = tryReplaceBeforeCursor(inputConnection, word, output)
+            tracker.reset()
+            val start = when (edit) {
+                is CursorEdit.Accepted -> edit.start
+                CursorEdit.Rejected -> return ReplaceResult(false, false)
+                CursorEdit.Unavailable -> return ReplaceResult(false, false, replacementUnavailable = true)
+            }
+
+            if (settings.personalizationEnabled) repository.markUsed(replacement)
+            // Backspace immediately after punctuation should remove the punctuation as usual.
+            if (boundaryChar == null || boundaryChar.isWhitespace()) {
+                lastReplacement = LastReplacement(word, output, start)
+            }
+            if (output.endsWith(' ')) AutoSpaceTracker.markAutoSpace() else AutoSpaceTracker.clear()
+            DebugCaptureStore.recordAutoCorrectionCommit(
+                before = word,
+                after = replacement,
+                trigger = trigger,
+                source = source,
+                distance = distance,
+                kind = kind
+            )
+            return ReplaceResult(true, true, replacement)
+        }
+
         val exactReplacement = if (settings.textReplacementsEnabled) {
             exactReplacementProvider?.invoke(word, boundaryChar)
         } else {
@@ -406,34 +470,7 @@ class AutoReplaceController(
         }
         exactReplacement?.let { replacement ->
             if (!rejectedWords.contains(wordLower)) {
-                inputConnection.beginBatchEdit()
-                inputConnection.deleteSurroundingText(word.length, 0)
-                val shouldAppendBoundary = boundaryChar != null &&
-                    !(boundaryChar == ' ' && replacement.endsWith("'"))
-                inputConnection.commitText(replacement, 1)
-                if (settings.personalizationEnabled) {
-                    repository.markUsed(replacement)
-                }
-                lastReplacement = LastReplacement(
-                    originalWord = word,
-                    replacedWord = replacement
-                )
-                tracker.reset()
-                inputConnection.endBatchEdit()
-                var boundaryCommitted = false
-                if (shouldAppendBoundary) {
-                    boundaryCommitted = commitBoundary(inputConnection, boundaryChar, settings)
-                }
-                DebugCaptureStore.recordAutoCorrectionCommit(
-                    before = word,
-                    after = replacement,
-                    trigger = trigger,
-                    source = "TEXT_REPLACEMENT",
-                    distance = 0,
-                    kind = SuggestionKind.CURRENT_WORD.name
-                )
-                Log.d("AutoReplaceController", "Committed exact replacement '$word' -> '$replacement'")
-                return ReplaceResult(true, true, replacement)
+                return commitReplacement(replacement, "TEXT_REPLACEMENT", 0, SuggestionKind.CURRENT_WORD.name)
             }
         }
 
@@ -448,47 +485,54 @@ class AutoReplaceController(
             return ReplaceResult(false, boundaryCommitted)
         }
 
-        primaryDictionaryCaseVariant(lookupWord, word, settings.personalizationEnabled)?.let { caseReplacement ->
-            if (!rejectedWords.contains(wordLower)) {
-                inputConnection.beginBatchEdit()
-                inputConnection.deleteSurroundingText(word.length, 0)
-                val shouldAppendBoundary = boundaryChar != null &&
-                    !(boundaryChar == ' ' && caseReplacement.endsWith("'"))
-                inputConnection.commitText(caseReplacement, 1)
-                if (settings.personalizationEnabled) {
-                    repository.markUsed(caseReplacement)
-                }
-                lastReplacement = LastReplacement(
-                    originalWord = word,
-                    replacedWord = caseReplacement
-                )
-                tracker.reset()
-                inputConnection.endBatchEdit()
-                var boundaryCommitted = false
-                if (shouldAppendBoundary) {
-                    boundaryCommitted = commitBoundary(inputConnection, boundaryChar, settings)
-                }
-                DebugCaptureStore.recordAutoCorrectionCommit(
-                    before = word,
-                    after = caseReplacement,
-                    trigger = trigger,
-                    source = "PRIMARY_CASE",
-                    distance = 0,
-                    kind = SuggestionKind.CURRENT_WORD.name
-                )
-                Log.d("AutoReplaceController", "Committed primary dictionary case replacement '$word' -> '$caseReplacement'")
-                return ReplaceResult(true, true, caseReplacement)
-            }
+        fun keepWord(reason: String): ReplaceResult {
+            DebugCaptureStore.recordAutoCorrectionAttempt(
+                before = word,
+                trigger = trigger,
+                outcome = DebugCaptureStore.AutoCorrectionOutcome.SKIPPED,
+                reason = reason
+            )
+            return ReplaceResult(false, commitBoundaryAndReset(tracker, inputConnection, boundaryChar, settings))
         }
 
-        val promoteAccent = settings.accentMatching && accentPromotionAllowed(word, settings.personalizationEnabled) &&
-            (word == lookupWord || accentPromotionAllowed(lookupWord, settings.personalizationEnabled))
-        val orthographicEntry = if (promoteAccent) {
+        if (wordLower in rejectedWords) return keepWord("rejected_by_user")
+
+        val primaryEntries = if (repository.isReady && lookupWord.isNotBlank()) {
+            repository.topByNormalized(
+                WordNormalization.normalizeForDictionary(lookupWord, Locale.ROOT),
+                limit = 8,
+                usePersonalization = settings.personalizationEnabled
+            )
+        } else emptyList()
+        val hasExactPrimaryCase = primaryEntries.any { it.word == lookupWord }
+        if (!hasExactPrimaryCase && word == lookupWord && word.any { it.isLetter() } && word.none { it.isUpperCase() }) {
+            primaryEntries.firstOrNull {
+                it.word.equals(word, ignoreCase = true) && it.word.any { ch -> ch.isUpperCase() }
+            }?.let { return commitReplacement(it.word, "PRIMARY_CASE", 0, SuggestionKind.CURRENT_WORD.name) }
+        }
+
+        val spellingUnknown = accentPromotionAllowed(word, settings.personalizationEnabled)
+        // An elided French article provides language context that a bare root lacks.
+        // Keep exact whole forms and exact French roots in every case.
+        val frenchAccent = if (settings.accentMatching && spellingUnknown &&
+            apostropheSplit?.prefix?.lowercase(Locale.ROOT) in FRENCH_ELISIONS &&
+            lookupWord.all { it.isLowerCase() }
+        ) {
+            frenchRepositoryProvider()?.takeIf {
+                it.isReady && it.getExactWordFrequency(lookupWord, settings.personalizationEnabled) == 0
+            }?.let { orthographicVariant(it, lookupWord, settings.personalizationEnabled) }
+        } else null
+        val promoteAccent = frenchAccent != null || (settings.accentMatching && spellingUnknown &&
+            (word == lookupWord || accentPromotionAllowed(lookupWord, settings.personalizationEnabled)))
+        // A known elision protects the entire spelling. Other known words can
+        // still need a primary case correction or an accent from another locale.
+        if (apostropheSplit != null && !spellingUnknown) return keepWord("known_word")
+        val isKnownWord = knownWordProvider?.invoke(lookupWord) ?: repository.isKnownWord(lookupWord)
+        if (isKnownWord && hasExactPrimaryCase && !promoteAccent) return keepWord("known_word")
+
+        val orthographicEntry = frenchAccent ?: if (promoteAccent) {
             orthographicVariant(repository, lookupWord, settings.personalizationEnabled)
         } else null
-
-        // Check if word exists in dictionary
-        val isKnownWord = knownWordProvider?.invoke(lookupWord) ?: repository.isKnownWord(lookupWord)
 
         val topRaw = orthographicEntry?.let { entry ->
             SuggestionResult(entry.word, 0, Double.MAX_VALUE, entry.source, SuggestionKind.CURRENT_WORD)
@@ -525,15 +569,11 @@ class AutoReplaceController(
         val minWordLength = if (isOrthographicVariant) 2 else 3 // Allow short orthographic fixes (e.g., "ja" -> "já")
         val maxLengthRatio = 1.25 // Keep as a fallback guard for longer typo candidates.
         
-        // Check if word has been rejected by user
-        val isRejected = rejectedWords.contains(wordLower)
-        
-        val isExactKnownWord = repository.getExactWordFrequency(lookupWord, settings.personalizationEnabled) > 0
-        val hasExactPrimaryCase = primaryDictionaryHasExactCase(lookupWord, settings.personalizationEnabled)
 
-        // Only auto-replace if word is NOT known (i.e., it's a typo/unknown word)
-        // Don't replace valid words with other valid words, even if they have higher frequency
-        val isSafeCandidate = isSafeAutoReplaceCandidate(
+        val isExactKnownWord = repository.getExactWordFrequency(lookupWord, settings.personalizationEnabled) > 0
+
+        // 1. Evaluate legacy candidate safety FIRST so an unsafe legacy candidate cannot block a safe compound repair.
+        val isSafeLegacyCandidate = isSafeAutoReplaceCandidate(
             input = word,
             lookupWord = lookupWord,
             candidate = top,
@@ -541,76 +581,112 @@ class AutoReplaceController(
             isOrthographicVariant = isOrthographicVariant,
             languageCode = languageProvider()
         )
-
-        val shouldReplace = top != null
+        val legacyShouldReplace = top != null
             && (!isOrthographicVariant || promoteAccent)
-            && (!isKnownWord || (isCaseVariant && !hasExactPrimaryCase) || (isOrthographicVariant && !isExactKnownWord)) // Allow case/orthographic fixes
-            && !isRejected // Don't auto-correct if user has rejected this word
-            && isSafeCandidate
-            && lookupWord.length >= minWordLength // Minimum word length check on root
+            && (!isKnownWord || (isCaseVariant && !hasExactPrimaryCase) || (isOrthographicVariant && (!isExactKnownWord || frenchAccent != null)))
+            && isSafeLegacyCandidate
+            && lookupWord.length >= minWordLength
             && (top.candidate.length <= (word.length * maxLengthRatio).toInt() ||
-                hasSingleRepeatedCharInsertion(word, top.candidate)) // Max length ratio check on full text
+                hasSingleRepeatedCharInsertion(word, top.candidate))
 
-	        if (shouldReplace) {
-	            val replacement = applyCasing(top!!.candidate, word)
-	            if (replacement == word) {
-	                DebugCaptureStore.recordAutoCorrectionAttempt(
-	                    before = word,
-	                    trigger = trigger,
-	                    source = top.source.name,
-	                    after = top.candidate,
-	                    outcome = DebugCaptureStore.AutoCorrectionOutcome.SKIPPED,
-	                    reason = "same_replacement",
-	                    distance = top.distance,
-	                    kind = top.kind.name
-	                )
-	                val boundaryCommitted = commitBoundaryAndReset(tracker, inputConnection, boundaryChar, settings)
-	                return ReplaceResult(false, boundaryCommitted)
-	            }
-	            val source = top.source.name
-	            inputConnection.beginBatchEdit()
-            inputConnection.deleteSurroundingText(word.length, 0)
-            val shouldAppendBoundary = boundaryChar != null &&
-                !(boundaryChar == ' ' && replacement.endsWith("'"))
-            inputConnection.commitText(replacement, 1)
-            if (settings.personalizationEnabled) {
-                repository.markUsed(replacement)
+        // 2. Compound analysis when enabled by the active settings:
+        // Reuse any already-completed off-main-thread contextual/ONNX analysis first (0 ms);
+        // otherwise run strictly synchronous Phase-1 fastpath (allowNeuralRerank = false) so
+        // native ONNX inference NEVER blocks an IME key event.
+        val analysisLocale = localeProvider()
+        val dutchProtection = analysisLocale.language == "nl"
+        val checkExistingReplacement = legacyShouldReplace && lookupWord.length >= 6 &&
+            (analysisLocale.language == "de" || dutchProtection)
+        val compoundAnalysis = if (
+            // Protect an existing correction independently of permission to propose a repair.
+            (checkExistingReplacement || (!legacyShouldReplace && settings.compoundAutocorrectEnabled)) &&
+            wordAnalyzer != null &&
+            !isKnownWord
+        ) {
+            cachedCompoundAnalysisProvider(lookupWord) ?: run {
+                val (sessionId, boundedContext) = contextSnapshotProvider()
+                wordAnalyzer?.analyzeWord(
+                    word = lookupWord,
+                    session = AnalysisSessionContext(
+                        sessionId = sessionId,
+                        locale = analysisLocale,
+                        precedingText = boundedContext,
+                        priority = AnalysisPriority.IME_INTERACTIVE,
+                        usePersonalization = settings.personalizationEnabled,
+                        keyboardLayout = keyboardLayoutProvider(),
+                        allowNeuralRerank = false,
+                        recognitionOnly = legacyShouldReplace || dutchProtection
+                    ),
+                    maxCandidates = 3
+                )
             }
-            
-            // Store last replacement for undo
-            lastReplacement = LastReplacement(
-                originalWord = word,
-                replacedWord = replacement
-            )
-            
-            tracker.reset()
-            inputConnection.endBatchEdit()
-            var boundaryCommitted = false
-            if (shouldAppendBoundary) {
-                boundaryCommitted = commitBoundary(inputConnection, boundaryChar, settings)
+        } else {
+            null
+        }
+        if (compoundAnalysis?.autoReplaceBlocked == true || compoundAnalysis?.verdict == WordVerdict.VALID_COMPOUND ||
+            (legacyShouldReplace && !isKnownWord && analysisLocale.language != "de" &&
+                secondaryGermanVetoes(lookupWord, settings.personalizationEnabled))
+        ) {
+            val boundaryCommitted = commitBoundaryAndReset(tracker, inputConnection, boundaryChar, settings)
+            return ReplaceResult(false, boundaryCommitted)
+        }
+
+        val compoundTop: SuggestionResult? = if (!dutchProtection && !legacyShouldReplace && compoundAnalysis != null) {
+            val bestCand = compoundAnalysis.candidates.firstOrNull()
+            val safeRoot = compoundAnalysis.safeAutoReplaceCandidate()
+            val allowedByDistance = bestCand != null && bestCand.distance <= settings.maxAutoReplaceDistance
+            val allowedByAccent = bestCand != null &&
+                (bestCand.origin != CandidateOrigin.ORTHOGRAPHIC_VARIANT || settings.accentMatching)
+            if (safeRoot != null && bestCand != null && allowedByDistance && allowedByAccent) {
+                val finalCandidate = if (apostropheSplit != null) {
+                    recomposeApostropheCandidate(apostropheSplit, safeRoot)
+                } else {
+                    safeRoot
+                }
+                finalCandidate?.let {
+                    SuggestionResult(
+                        candidate = it,
+                        distance = bestCand.distance,
+                        score = bestCand.score,
+                        source = SuggestionSource.MAIN,
+                        kind = SuggestionKind.CURRENT_WORD
+                    )
+                }
+            } else {
+                null
             }
-            val committedSuffix = if (boundaryCommitted && shouldAppendBoundary) boundaryChar.toString() else ""
-            DebugCaptureStore.recordAutoCorrectionCommit(
-                before = word,
-                after = replacement,
-                trigger = trigger,
-                source = source,
-                distance = top.distance,
-                kind = top.kind.name
-            )
-            Log.d("AutoReplaceController", "Committed text '${replacement + committedSuffix}', markAutoSpace=${boundaryCommitted && boundaryChar == ' '}")
-            return ReplaceResult(true, true, replacement)
+        } else {
+            null
+        }
+
+        val effectiveTop = if (legacyShouldReplace) top else compoundTop
+        if (effectiveTop != null) {
+            val replacement = applyCasing(effectiveTop.candidate, word)
+            if (replacement == word) {
+                DebugCaptureStore.recordAutoCorrectionAttempt(
+                    before = word,
+                    trigger = trigger,
+                    source = effectiveTop.source.name,
+                    after = effectiveTop.candidate,
+                    outcome = DebugCaptureStore.AutoCorrectionOutcome.SKIPPED,
+                    reason = "same_replacement",
+                    distance = effectiveTop.distance,
+                    kind = effectiveTop.kind.name
+                )
+                val boundaryCommitted = commitBoundaryAndReset(tracker, inputConnection, boundaryChar, settings)
+                return ReplaceResult(false, boundaryCommitted)
+            }
+            return commitReplacement(replacement, effectiveTop.source.name, effectiveTop.distance, effectiveTop.kind.name)
         }
 
         val skipReason = when {
             top == null -> "no_suggestion"
-            isRejected -> "rejected_by_user"
             isKnownWord && !isCaseVariant && !(isOrthographicVariant && !isExactKnownWord) -> "known_word"
             top.distance > settings.maxAutoReplaceDistance -> "distance_too_high"
             top.kind != SuggestionKind.CURRENT_WORD -> "not_current_word"
             !isOrthographicVariant && !isCaseVariant && top.distance <= 0 -> "not_edit_distance"
             word.all { it.isLowerCase() } && isAcronymLike(top.candidate) -> "acronym_candidate"
-            !isSafeCandidate -> "unsafe_shape"
+            !isSafeLegacyCandidate -> "unsafe_shape"
             lookupWord.length < minWordLength -> "word_too_short"
             top.candidate.length > (word.length * maxLengthRatio).toInt() &&
                 !hasSingleRepeatedCharInsertion(word, top.candidate) -> "candidate_too_long"
@@ -627,8 +703,6 @@ class AutoReplaceController(
             kind = top?.kind?.name
         )
 
-        // Clear last replacement if no replacement happened
-        lastReplacement = null
         val boundaryCommitted = commitBoundaryAndReset(tracker, inputConnection, boundaryChar, settings)
         return ReplaceResult(false, boundaryCommitted)
     }
@@ -643,60 +717,17 @@ class AutoReplaceController(
         }
 
         val replacement = lastReplacement ?: return false
-        
-        // Get text before cursor (need extra chars to check for boundary char)
-        val textBeforeCursor = inputConnection.getTextBeforeCursor(
-            replacement.replacedWord.length + 2, // +2 for boundary char and safety
-            0
+        lastReplacement = null
+        replaceBeforeCursor(
+            inputConnection, replacement.committedText, replacement.originalWord, replacement.start
         ) ?: return false
+        AutoSpaceTracker.clear()
 
-        if (textBeforeCursor.length < replacement.replacedWord.length) {
-            return false
-        }
-
-        // Check if text ends with replaced word (with or without boundary char)
-        val lastChars = textBeforeCursor.substring(
-            maxOf(0, textBeforeCursor.length - replacement.replacedWord.length - 1)
-        )
-
-        val matchesReplacement = lastChars.endsWith(replacement.replacedWord) ||
-            lastChars.trimEnd().endsWith(replacement.replacedWord)
-
-        if (!matchesReplacement) {
-            return false
-        }
-
-        // Calculate chars to delete: replaced word + potential boundary char
-        val charsToDelete = if (lastChars.endsWith(replacement.replacedWord)) {
-            // No boundary char after, just delete the word
-            replacement.replacedWord.length
-        } else {
-            // There's whitespace/punctuation after, include it in deletion
-            var deleteCount = replacement.replacedWord.length
-            var i = textBeforeCursor.length - 1
-            while (i >= 0 &&
-                i >= textBeforeCursor.length - deleteCount - 1 &&
-                (textBeforeCursor[i].isWhitespace() ||
-                        textBeforeCursor[i] in rocks.pkb.plektra.core.Punctuation.BOUNDARY)
-            ) {
-                deleteCount++
-                i--
-            }
-            deleteCount
-        }
-
-        inputConnection.beginBatchEdit()
-        inputConnection.deleteSurroundingText(charsToDelete, 0)
-        inputConnection.commitText(replacement.originalWord, 1)
-        inputConnection.endBatchEdit()
-        
         // Mark word as rejected so it won't be auto-corrected again
         rejectedWords.add(replacement.originalWord.lowercase())
         splitApostropheWord(replacement.originalWord)?.root?.lowercase()?.let { rejectedWords.add(it) }
         lastUndoOriginalWord = replacement.originalWord
-        
-        // Clear last replacement after undo
-        lastReplacement = null
+
         return true
     }
 
@@ -706,41 +737,6 @@ class AutoReplaceController(
     
     fun clearRejectedWords() {
         rejectedWords.clear()
-    }
-
-    private fun primaryDictionaryCaseVariant(
-        lookupWord: String,
-        originalWord: String,
-        usePersonalization: Boolean
-    ): String? {
-        if (!repository.isReady || lookupWord != originalWord) return null
-        if (originalWord.none { it.isLetter() } || originalWord.any { it.isUpperCase() }) return null
-
-        val normalized = WordNormalization.normalizeForDictionary(originalWord, Locale.ROOT)
-        val entries = repository.topByNormalized(
-            normalized,
-            limit = 8,
-            usePersonalization = usePersonalization
-        )
-        if (entries.any { it.word == originalWord }) return null
-
-        return entries
-            .firstOrNull { entry ->
-                entry.word != originalWord &&
-                    entry.word.equals(originalWord, ignoreCase = true) &&
-                    entry.word.any { it.isUpperCase() }
-            }
-            ?.word
-    }
-
-    private fun primaryDictionaryHasExactCase(word: String, usePersonalization: Boolean): Boolean {
-        if (!repository.isReady || word.isBlank()) return false
-        val normalized = WordNormalization.normalizeForDictionary(word, Locale.ROOT)
-        return repository.topByNormalized(
-            normalized,
-            limit = 8,
-            usePersonalization = usePersonalization
-        ).any { it.word == word }
     }
 
     private fun applyCasing(candidate: String, original: String): String {

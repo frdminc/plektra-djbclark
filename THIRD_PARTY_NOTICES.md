@@ -22,10 +22,6 @@ Pastiera's full virtual keyboard mode uses AOSP LatinIME as a reference for keyb
   - `app/src/main/res/drawable-xxhdpi/`
   - `app/src/main/res/drawable-xxxhdpi/`
 
-### Non-derived scope
-
-Pastiera does not import AOSP dictionaries. Suggestions, status bars, prediction bars, IME lifecycle, settings, PKB behavior and custom dictionaries remain Pastiera-specific unless separately documented.
-
 ## OpenGameArt Typing Sounds
 
 Pastiera includes short typing sound samples derived from CC0 sound effects.
@@ -86,6 +82,22 @@ by `scripts/update_emoji_assets.py`.
 
 Pastiera draws emoji in its own views with this font (offline, through AndroidX EmojiCompat).
 
+## Urbanist
+
+- Project: Urbanist, release `1.330` (tag commit `cdcd01ab1efda2cdc7ae5453209de0f06ab1a7b4`)
+- Source: https://github.com/coreyhu/Urbanist (`fonts/ttf/`)
+- Copyright 2024 The Urbanist Project Authors
+- Files (unmodified static instances):
+  - `app/src/main/res/font/urbanist_regular.ttf` (`Urbanist-Regular.ttf`, SHA-256 `5087876c5fc6ab724a6581fb1fac979299e614669d325bbc6ccd7a34427ee4f6`)
+  - `app/src/main/res/font/urbanist_medium.ttf` (`Urbanist-Medium.ttf`, SHA-256 `822aac8639a7a237069740fb4f0c54b33646c4697603ebbcdeb4393a0bd33a8a`)
+  - `app/src/main/res/font/urbanist_semibold.ttf` (`Urbanist-SemiBold.ttf`, SHA-256 `81b9e2de8b20847e4e4a446013f5f927dfb977815cc678208e40301b1169b372`)
+  - `app/src/main/res/font/urbanist_bold.ttf` (`Urbanist-Bold.ttf`, SHA-256 `705e54e1ed043bda946e0e44c697c15d1745139d7aa85e8b1d5a1fc31e863cfb`)
+- License: SIL Open Font License, Version 1.1; upstream `OFL.txt` with copyright notice in
+  `third_party/licenses/Urbanist-OFL.txt`, shipped in the app as `assets/common/licenses/Urbanist-OFL.txt`
+
+Plektra renders the app and keyboard text with Urbanist when the font setting is on, drawn 3 % wider
+(horizontal text scale 1.03, applied at layout and measurement time). The font files themselves are unchanged.
+
 ## Flux Keyboard
 
 - Project: Flux Keyboard 2.0.0
@@ -95,25 +107,54 @@ Pastiera draws emoji in its own views with this font (offline, through AndroidX 
 The kaomoji collection `app/src/main/assets/common/kaomoji/kaomoji.txt` (German search words added) and the
 emoji/symbol/kaomoji pages, default skin tone and symbol pages are adapted from Flux Keyboard.
 
-## Leipzig Corpora Collection / Wortschatz Leipzig
+## Dictionaries
 
-- Project: Leipzig Corpora Collection / Wortschatz Leipzig
-- Project pages: https://corpora.uni-leipzig.de/ and https://wortschatz.uni-leipzig.de/
-- Companion asset repository: https://github.com/pkb-rocks/plektra-dict
-- License: Creative Commons attribution terms for the downloaded corpus/frequency-list data;
-  the Leipzig frequency dictionary word lists are documented as CC-BY 3.0, while current
-  downloadable corpus data may carry corpus-specific terms.
+### English, German and Italian base dictionaries
 
-Pastiera's bundled base dictionaries under `app/src/main/assets/common/dictionaries/*_base.json`
-and the generated serialized dictionaries under `app/src/main/assets/common/dictionaries_serialized/*_base.dict`
-are frequency-list derivatives built mainly from Leipzig Corpora Collection / Wortschatz Leipzig
-word-frequency data, with project-maintained filtering, truncation, normalization, and additional
-entries. The companion `pastiera-dict` repository distributes larger downloadable `.dict` assets
-and their manifests. Conversion and serialization scripts live under `scripts/`.
+Plektra derives its three bundled dictionaries from the [Android Open Source Project LatinIME v54 word lists](https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/127336e9f29d69607eab55982324b210279ae8c5/dictionaries/).
+For each of `de`, `en` and `it`, the first 50,000 entries after a stable sort by descending
+frequency in `<language>_wordlist.combined.gz` match the original Plektra lists.
+Plektra normalizes words, indexes prefixes and serializes the data as CBOR.
+The English primary index excludes five archaic forms. The German dictionary includes
+the separately credited supplement below.
 
-Provenance note: the maintained dictionary pipeline and current maintainer-provided sources point
-mainly to Leipzig/Wortschatz frequency data. Some older bundled entries predate the current
-documentation trail, so their exact upstream corpus IDs are not fully reconstructed here.
+The [upstream package](https://android.googlesource.com/platform/packages/inputmethods/LatinIME/+/127336e9f29d69607eab55982324b210279ae8c5/Android.bp)
+declares Apache-2.0. Its complete notice, including the attribution to Lexiteria LLC,
+is reproduced in `third_party/licenses/LatinIME-NOTICE.txt`. The upstream notice does not specify which languages
+the additional attribution covers.
+
+### German everyday words
+
+The German supplement uses 265 ranks from [Hermit Dave’s FrequencyWords, German 2018](https://github.com/hermitdave/FrequencyWords/blob/525f9b560de45753a5ea01069454e72e9aa541c6/content/2018/de/de_50k.txt).
+The source data and adapted rank data are licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+Plektra selected words, adjusted capitalization and mapped ranks to capped frequency bands.
+Eight additional entries have editorial frequencies. The ranking is based on
+[OPUS OpenSubtitles](https://opus.nlpl.eu/OpenSubtitles/), with data from [OpenSubtitles](https://www.opensubtitles.org/).
+See P. Lison and J. Tiedemann, *OpenSubtitles2016*, LREC 2016.
+
+### Optional dictionaries
+
+The [companion repository](https://github.com/pkb-rocks/plektra-dict#corpus-sources-and-credits)
+documents the [Leipzig Corpora Collection](https://corpora.uni-leipzig.de/) frequency lists
+used for the Czech, Hungarian, Swedish and Turkish downloads, including corpus identifiers
+and archive checksums.
+
+## Optional on-device language models
+
+Plektra downloads language models separately on request. The model weights and tokenizers
+are trained from scratch on sentences contributed to [Tatoeba](https://tatoeba.org/en/terms_of_use)
+under [CC BY 2.0 France](https://creativecommons.org/licenses/by/2.0/fr/).
+Each archive contains the license, a model card and the training source reference.
+See [Plektra language packs](https://github.com/pkb-rocks/plektra-dict) for the corresponding sources.
+
+## ONNX Runtime
+
+- Artifact: `com.microsoft.onnxruntime:onnxruntime-android:1.23.0`
+- Source: [Microsoft ONNX Runtime v1.23.0](https://github.com/microsoft/onnxruntime/tree/be835efc56aca19b8e810538ec93c8e150e0fc61)
+- [MIT License](https://github.com/microsoft/onnxruntime/blob/be835efc56aca19b8e810538ec93c8e150e0fc61/LICENSE), copyright Microsoft Corporation, included verbatim in `third_party/licenses/ONNXRuntime-MIT.txt`
+- [Upstream third-party notices](https://github.com/microsoft/onnxruntime/blob/be835efc56aca19b8e810538ec93c8e150e0fc61/ThirdPartyNotices.txt), included verbatim in `third_party/licenses/ONNXRuntime-ThirdPartyNotices.txt`
+
+Used for offline, on-device execution of the Plektra neural language model under the suggestion latency budget.
 
 <!-- djb/broker: vendored wireless-ADB -->
 ## Shizuku wireless-ADB implementation (vendored)

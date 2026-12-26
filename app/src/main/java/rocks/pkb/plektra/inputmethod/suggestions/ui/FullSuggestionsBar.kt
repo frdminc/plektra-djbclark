@@ -2,6 +2,7 @@ package rocks.pkb.plektra.inputmethod.suggestions.ui
 
 import rocks.pkb.plektra.KeyboardBarTypography
 import android.content.Context
+import rocks.pkb.plektra.ui.theme.PlektraFonts
 import android.content.Intent
 import android.content.res.AssetManager
 import android.graphics.Color
@@ -37,6 +38,7 @@ import rocks.pkb.plektra.inputmethod.statusbar.button.ModifierButtonFactory
 import rocks.pkb.plektra.inputmethod.statusbar.ButtonState
 import rocks.pkb.plektra.inputmethod.statusbar.ModifierIndicator
 import rocks.pkb.plektra.inputmethod.StatusBarController
+import rocks.pkb.plektra.inputmethod.statusbar.StatusBarButtonConfig
 import rocks.pkb.plektra.inputmethod.statusbar.StatusBarButtonHost
 import rocks.pkb.plektra.inputmethod.statusbar.StatusBarButtonId
 import rocks.pkb.plektra.inputmethod.statusbar.StatusBarButtonRegistry
@@ -56,6 +58,7 @@ class FullSuggestionsBar(
 ) {
 
     companion object {
+        const val INPUT_FLOW_SUGGESTIONS_TAG = "plektra_input_flow_suggestions"
         internal const val SUGGESTION_PADDING_DP = 12f
         internal const val SHARED_ROW_SUGGESTION_PADDING_DP = 4f
         private val PRESSED_BLUE = Color.rgb(100, 150, 255) // Align with variation bar press state
@@ -98,6 +101,36 @@ class FullSuggestionsBar(
     init {
         renderingRegistry.register(ModifierButtonFactory.id, ModifierButtonFactory())
     }
+    private data class MinimalUiButtonsSignature(
+        val showMinimalUiButtons: Boolean,
+        val showModifierMenuIndicators: Boolean,
+        val activeModifiers: List<ModifierIndicator>,
+        val enabledButtonConfigs: List<StatusBarButtonConfig>,
+        val buttonSize: Int,
+        val buttonWidth: Int,
+        val buttonHeight: Int,
+        val outerExtra: Int,
+        val spacing: Int,
+        val themeOverride: KeyboardThemeColors?,
+        val imeSwitcherShown: Boolean,
+        val keypadAccessAvailable: Boolean,
+        val lastMinimalUiActive: Boolean?,
+        val leftChildCount: Int,
+        val rightChildCount: Int
+    )
+
+    private var lastMinimalUiButtonsSignature: MinimalUiButtonsSignature? = null
+    private data class SuggestionSurfaceStyleKey(
+        val normalColor: Int,
+        val pressedColor: Int,
+        val dividerColor: Int?,
+        val cornerRadiusRatio: Float,
+        val targetHeightPx: Int,
+        val borderWidthPx: Int,
+        val roundedCorners: Boolean
+    )
+    private val appliedSuggestionSurfaceStyles = java.util.WeakHashMap<View, SuggestionSurfaceStyleKey>()
+    private val appliedAddWordIconTints = java.util.WeakHashMap<TextView, Int>()
     private val suggestionButtons: MutableList<TextView> = mutableListOf()
     private var previewOnly = false
     private var variationSlots: VariationSlots? = null
@@ -131,6 +164,7 @@ class FullSuggestionsBar(
                 )
             }
             if (lastSlots.isNotEmpty()) lastSlots = emptyList()
+            lastMinimalUiButtonsSignature = null
             applyHeight()
         }
 
@@ -141,6 +175,23 @@ class FullSuggestionsBar(
 
     private val targetHeightPx: Int
         get() = dpToPx(rowHeightDp(lastMinimalUiActive == true, themeOverride?.suggestionsHeightScale ?: 1f))
+
+    /**
+     * Space a contour bar needs below the tiles when this row ends the chrome (see
+     * `inputmethod/bar/ContourShell.kt`). Tiles and Slim buttons keep their height; the row grows.
+     */
+    private var contourBottomInset = 0
+    private val frameHeightPx: Int get() = targetHeightPx + contourBottomInset
+
+    /** The container of the suggestion tiles alone, without the Slim buttons beside it. */
+    fun suggestionTilesView(): ViewGroup? = container
+
+    fun setContourBottomInset(px: Int) {
+        if (contourBottomInset == px) return
+        contourBottomInset = px
+        frameContainer?.let { it.setPadding(it.paddingLeft, it.paddingTop, it.paddingRight, px) }
+        applyHeight()
+    }
 
     /**
      * Sets the assets and IME service class needed for subtype cycling.
@@ -176,6 +227,7 @@ class FullSuggestionsBar(
             
             // Create the suggestions container
             container = LinearLayout(context).apply {
+                if (rocks.pkb.plektra.BuildConfig.DEBUG) tag = INPUT_FLOW_SUGGESTIONS_TAG
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
                 layoutParams = FrameLayout.LayoutParams(
@@ -233,7 +285,7 @@ class FullSuggestionsBar(
             }
             // Ensure the outer layout (when attached to parent LinearLayout) keeps the target height
             frameContainer?.layoutParams = (frameContainer?.layoutParams as? LinearLayout.LayoutParams)
-                ?: LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, targetHeightPx)
+                ?: LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, frameHeightPx)
         }
         return frameContainer!!
     }
@@ -241,14 +293,15 @@ class FullSuggestionsBar(
     private fun applyHeight() {
         val height = targetHeightPx
         frameContainer?.let { frame ->
+            val frameHeight = frameHeightPx
             val params = (frame.layoutParams as? LinearLayout.LayoutParams)
-                ?: LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height)
-            if (params.height != height || params.width != ViewGroup.LayoutParams.MATCH_PARENT) {
+                ?: LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, frameHeight)
+            if (params.height != frameHeight || params.width != ViewGroup.LayoutParams.MATCH_PARENT) {
                 params.width = ViewGroup.LayoutParams.MATCH_PARENT
-                params.height = height
+                params.height = frameHeight
                 frame.layoutParams = params
             }
-            frame.minimumHeight = height
+            frame.minimumHeight = frameHeight
         }
         container?.let { bar ->
             val params = (bar.layoutParams as? FrameLayout.LayoutParams)
@@ -322,17 +375,22 @@ class FullSuggestionsBar(
     }
 
     fun setMinimalUiActive(isActive: Boolean) {
+        val activeChanged = lastMinimalUiActive != isActive
         val heightChanged = (lastMinimalUiActive == true) != isActive
         lastMinimalUiActive = isActive
         if (heightChanged) {
             // Suggestion surfaces derive their corner radius from the row height.
             if (lastSlots.isNotEmpty()) lastSlots = emptyList()
+            lastMinimalUiButtonsSignature = null
             applyHeight()
             container?.let { bar ->
                 for (index in 0 until bar.childCount) (bar.getChildAt(index) as? LinearLayout)?.let(::styleActionSlot)
             }
         }
         renderMinimalUiButtons()
+        if (activeChanged) {
+            buttonHost.setMinimalUiActive(isActive)
+        }
         hamburgerMenuView?.setMinimalUiActive(isActive)
     }
 
@@ -380,6 +438,9 @@ class FullSuggestionsBar(
     }
 
     fun resetActionMode() {
+        // Ordinary key and cursor events also dismiss actions. Keep the existing
+        // bindings when there is no action slot to replace.
+        if (actionCandidate == null && actionSlots.isEmpty()) return
         actionCandidate = null
         actionSlots = emptyList()
         lastSlots = emptyList()
@@ -447,6 +508,8 @@ class FullSuggestionsBar(
         if (!canShowSuggestions && !hasMenuButtons && !reserveEmptyRow) {
             cancelPendingSuggestionsAccessibilityEnable()
             suggestionButtons.clear()
+            appliedSuggestionSurfaceStyles.clear()
+            appliedAddWordIconTints.clear()
             frame.visibility = View.GONE
             bar.visibility = View.GONE
             bar.removeAllViews()
@@ -468,6 +531,8 @@ class FullSuggestionsBar(
         if (!canShowSuggestions && !reserveEmptyRow) {
             cancelPendingSuggestionsAccessibilityEnable()
             suggestionButtons.clear()
+            appliedSuggestionSurfaceStyles.clear()
+            appliedAddWordIconTints.clear()
             bar.visibility = View.GONE
             bar.removeAllViews()
             lastSlots = emptyList()
@@ -584,27 +649,95 @@ class FullSuggestionsBar(
         val leftContainer = minimalLeftButtonsContainer ?: return
         val rightContainer = minimalRightButtonsContainer ?: return
         val host = buttonHost
+        val spacing = chromeSpacingPx()
 
-        leftContainer.removeAllViews()
-        rightContainer.removeAllViews()
         if (!showMinimalUiButtons && (!showModifierMenuIndicators || activeModifiers.isEmpty())) {
+            val emptySignature = MinimalUiButtonsSignature(
+                showMinimalUiButtons = false,
+                showModifierMenuIndicators = showModifierMenuIndicators,
+                activeModifiers = emptyList(),
+                enabledButtonConfigs = emptyList(),
+                buttonSize = 0,
+                buttonWidth = 0,
+                buttonHeight = 0,
+                outerExtra = 0,
+                spacing = spacing,
+                themeOverride = themeOverride,
+                imeSwitcherShown = renderingRegistry.imeSwitcherShown,
+                keypadAccessAvailable = renderingRegistry.keypadAccessAvailable,
+                lastMinimalUiActive = lastMinimalUiActive,
+                leftChildCount = leftContainer.childCount,
+                rightChildCount = rightContainer.childCount
+            )
+            if (emptySignature == lastMinimalUiButtonsSignature &&
+                leftContainer.childCount == 0 &&
+                rightContainer.childCount == 0
+            ) {
+                if (leftContainer.visibility != View.GONE) leftContainer.visibility = View.GONE
+                if (rightContainer.visibility != View.GONE) rightContainer.visibility = View.GONE
+                return
+            }
+            leftContainer.removeAllViews()
+            rightContainer.removeAllViews()
             leftContainer.visibility = View.GONE
             rightContainer.visibility = View.GONE
+            lastMinimalUiButtonsSignature = emptySignature.copy(leftChildCount = 0, rightChildCount = 0)
             applyContainerInsetsForMinimalButtons()
             return
         }
 
+        val roundedCorners = rocks.pkb.plektra.SettingsManager.getTitan2EliteRoundedCornerInsetsEnabled(context)
         val buttonSize = minimalButtonSizePx()
-        val buttonWidth = minimalButtonWidthPx()
-        val buttonHeight = if (rocks.pkb.plektra.SettingsManager.getTitan2EliteRoundedCornerInsetsEnabled(context)) {
+        val buttonWidth = if (roundedCorners) {
+            maxOf(dpToPx(56f), (buttonSize * 1.6f).toInt())
+        } else buttonSize
+        val buttonHeight = if (roundedCorners) {
             targetHeightPx
         } else buttonSize
-        val spacing = chromeSpacingPx()
+        val outerExtra = if (roundedCorners) dpToPx(8f) else 0
+
+        val enabledButtons = if (showMinimalUiButtons) configuredMenuButtons() else emptyList()
+        val dynamicModifiers = if (showModifierMenuIndicators) activeModifiers else emptyList()
+        val leftButtons = enabledButtons
+            .filter { it.position == StatusBarButtonPosition.LEFT }
+            .sortedBy { it.order }
+        val rightButtons = enabledButtons
+            .filter { it.position == StatusBarButtonPosition.RIGHT }
+            .sortedBy { it.order }
+        val allLeftIds = (if (dynamicModifiers.isNotEmpty()) listOf(ModifierButtonFactory.id) else emptyList()) + leftButtons.map { it.id }
+
+        val signature = MinimalUiButtonsSignature(
+            showMinimalUiButtons = showMinimalUiButtons,
+            showModifierMenuIndicators = showModifierMenuIndicators,
+            activeModifiers = dynamicModifiers,
+            enabledButtonConfigs = enabledButtons,
+            buttonSize = buttonSize,
+            buttonWidth = buttonWidth,
+            buttonHeight = buttonHeight,
+            outerExtra = outerExtra,
+            spacing = spacing,
+            themeOverride = themeOverride,
+            imeSwitcherShown = renderingRegistry.imeSwitcherShown,
+            keypadAccessAvailable = renderingRegistry.keypadAccessAvailable,
+            lastMinimalUiActive = lastMinimalUiActive,
+            leftChildCount = leftContainer.childCount,
+            rightChildCount = rightContainer.childCount
+        )
+        val expectedLeftVisibility = if (allLeftIds.isEmpty()) View.GONE else View.VISIBLE
+        val expectedRightVisibility = if (rightButtons.isEmpty()) View.GONE else View.VISIBLE
+        if (signature == lastMinimalUiButtonsSignature) {
+            if (leftContainer.visibility != expectedLeftVisibility) leftContainer.visibility = expectedLeftVisibility
+            if (rightContainer.visibility != expectedRightVisibility) rightContainer.visibility = expectedRightVisibility
+            return
+        }
+
+        leftContainer.removeAllViews()
+        rightContainer.removeAllViews()
         val callbacks = (callbacksProvider?.invoke() ?: StatusBarCallbacks())
             .copy(onHamburgerMenuRequested = { toggleHamburgerMenu() })
 
         fun addButton(buttonId: StatusBarButtonId, target: LinearLayout, isLast: Boolean, outerEdge: StatusBarButtonPosition?, contentWidth: Int? = null) {
-            val actualButtonWidth = contentWidth ?: (buttonWidth + if (outerEdge != null) outerButtonExtraPx() else 0)
+            val actualButtonWidth = contentWidth ?: (buttonWidth + if (outerEdge != null) outerExtra else 0)
             val hosted = host.getOrCreateButton(
                 id = buttonId,
                 size = buttonSize,
@@ -619,16 +752,6 @@ class FullSuggestionsBar(
             target.addView(hosted.container)
         }
 
-        val enabledButtons = if (showMinimalUiButtons) configuredMenuButtons() else emptyList()
-        val leftButtons = enabledButtons
-            .filter { it.position == StatusBarButtonPosition.LEFT }
-            .sortedBy { it.order }
-        val rightButtons = enabledButtons
-            .filter { it.position == StatusBarButtonPosition.RIGHT }
-            .sortedBy { it.order }
-
-        val dynamicModifiers = if (showModifierMenuIndicators) activeModifiers else emptyList()
-        val allLeftIds = (if (dynamicModifiers.isNotEmpty()) listOf(ModifierButtonFactory.id) else emptyList()) + leftButtons.map { it.id }
         allLeftIds.forEachIndexed { index, id ->
             addButton(id, leftContainer, index == allLeftIds.lastIndex,
                 if (index == 0) StatusBarButtonPosition.LEFT else null,
@@ -639,8 +762,12 @@ class FullSuggestionsBar(
             addButton(config.id, rightContainer, index == rightButtons.lastIndex, if (index == rightButtons.lastIndex) StatusBarButtonPosition.RIGHT else null)
         }
 
-        leftContainer.visibility = if (allLeftIds.isEmpty()) View.GONE else View.VISIBLE
-        rightContainer.visibility = if (rightButtons.isEmpty()) View.GONE else View.VISIBLE
+        leftContainer.visibility = expectedLeftVisibility
+        rightContainer.visibility = expectedRightVisibility
+        lastMinimalUiButtonsSignature = signature.copy(
+            leftChildCount = leftContainer.childCount,
+            rightChildCount = rightContainer.childCount
+        )
         applyContainerInsetsForMinimalButtons()
     }
 
@@ -688,11 +815,22 @@ class FullSuggestionsBar(
         }
     }
 
+    private fun currentSuggestionSurfaceStyleKey(): SuggestionSurfaceStyleKey =
+        SuggestionSurfaceStyleKey(
+            normalColor = themeOverride?.suggestion ?: DEFAULT_SUGGESTION_COLOR,
+            pressedColor = themeOverride?.accent ?: PRESSED_BLUE,
+            dividerColor = themeOverride?.divider,
+            cornerRadiusRatio = themeOverride?.chromeCornerRadiusRatio ?: 0f,
+            targetHeightPx = targetHeightPx,
+            borderWidthPx = dpToPx(1f),
+            roundedCorners = SettingsManager.getTitan2EliteRoundedCornerInsetsEnabled(context)
+        )
+
     private fun styleSuggestionSurface(view: View) {
         KeyboardBarRowGeometry.setStyle(view, KeyboardBarRowGeometry.Style(
             themeOverride?.suggestion ?: DEFAULT_SUGGESTION_COLOR, themeOverride?.accent ?: PRESSED_BLUE,
             targetHeightPx * (themeOverride?.chromeCornerRadiusRatio ?: 0f),
-            themeOverride?.divider, dpToPx(1f), buildSuggestionBackground()))
+            themeOverride?.divider, dpToPx(1f), buildSuggestionBackground(), suggestion = true))
     }
 
     private fun currentWordBeforeCursor(inputConnection: android.view.inputmethod.InputConnection?): String {
@@ -730,11 +868,17 @@ class FullSuggestionsBar(
         // Force bar and frame to the target height to avoid fallback to wrap_content.
         applyContainerInsetsForMinimalButtons()
         (frameContainer?.layoutParams as? ViewGroup.LayoutParams)?.let { lp ->
-            lp.height = targetHeightPx
-            frameContainer?.layoutParams = lp
+            if (lp.height != frameHeightPx) {
+                lp.height = frameHeightPx
+                frameContainer?.layoutParams = lp
+            }
         }
-        bar.minimumHeight = targetHeightPx
-        frameContainer?.minimumHeight = targetHeightPx
+        if (bar.minimumHeight != targetHeightPx) {
+            bar.minimumHeight = targetHeightPx
+        }
+        if (frameContainer?.minimumHeight != frameHeightPx) {
+            frameContainer?.minimumHeight = frameHeightPx
+        }
 
         val heightScale = (themeOverride?.suggestionsHeightScale ?: 1f).coerceIn(0.65f, 1.6f)
         val maxTextSp = (14f * heightScale).coerceIn(12f, 20f).toInt()
@@ -764,28 +908,39 @@ class FullSuggestionsBar(
         // The label must match what tapping inserts. The click path applies
         // CasingHelper.applyCasing(suggestion, currentWord, forceLeadingCapital),
         // so the label uses the same casing (the typed word's case + auto-cap).
-        val forceLeadingCapital = AutoCapitalizeHelper.shouldAutoCapitalizeAtCursor(
+        // Editor reads cost an IPC per keystroke: skip them when there is nothing to label.
+        val hasLabels = slots.any { it != null }
+        val forceLeadingCapital = hasLabels && AutoCapitalizeHelper.shouldAutoCapitalizeAtCursor(
             context = context,
             inputConnection = inputConnection,
             shouldDisableAutoCapitalize = shouldDisableSuggestions
         ) && SettingsManager.getAutoCapitalizeFirstLetter(context)
-        val currentWord = currentWordBeforeCursor(inputConnection)
+        val currentWord = if (hasLabels) currentWordBeforeCursor(inputConnection) else ""
         val canReuseButtons = actionCandidate == null && bar.childCount == slotOrder.size &&
             (0 until bar.childCount).all { bar.getChildAt(it) is TextView }
-        if (!canReuseButtons) bar.removeAllViews()
+        if (!canReuseButtons) {
+            appliedSuggestionSurfaceStyles.clear()
+            appliedAddWordIconTints.clear()
+            bar.removeAllViews()
+        }
+        val surfaceStyleKey = currentSuggestionSurfaceStyleKey()
+        val suggestionWeight = if (SettingsManager.getSuggestionsBold(context)) {
+            PlektraFonts.Weight.BOLD
+        } else {
+            PlektraFonts.Weight.REGULAR
+        }
         for ((index, suggestion) in slotOrder.withIndex()) {
             val slotIndex = suggestionButtons.size
-            val weightLayoutParams = LinearLayout.LayoutParams(
-                0,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                if (addOnly) 3f else 1f
-            ).apply {
-                // Apply margin only if not the last suggestion box
-                if (index < slotOrder.size - 1) {
-                    marginEnd = chromeSpacingPx()
-                }
-            }
+            val targetWeight = if (addOnly) 3f else 1f
+            val targetMarginEnd = if (index < slotOrder.size - 1) chromeSpacingPx() else 0
             if (suggestion != null && actionCandidate?.equals(suggestion, ignoreCase = true) == true) {
+                val weightLayoutParams = LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    targetWeight
+                ).apply {
+                    marginEnd = targetMarginEnd
+                }
                 val actionSlot = buildSuggestionActionSlot(
                     candidate = suggestion,
                     weightLayoutParams = weightLayoutParams,
@@ -796,35 +951,83 @@ class FullSuggestionsBar(
                 bar.addView(actionSlot)
                 continue
             }
+            val isAddWordSlot = suggestion != null && !previewOnly &&
+                onSuggestionSelectedOverride == null &&
+                addWordCandidate != null &&
+                suggestion.equals(addWordCandidate, ignoreCase = true)
             val button = (if (canReuseButtons) bar.getChildAt(index) as TextView else TextView(context)).apply {
                 // Reset actions and decorations when reusing a slot for a different candidate.
                 setOnClickListener(null)
                 setOnLongClickListener(null)
                 isLongClickable = false
-                setCompoundDrawables(null, null, null, null)
+                if (!isAddWordSlot) {
+                    if (appliedAddWordIconTints.remove(this) != null || compoundDrawables.any { it != null }) {
+                        setCompoundDrawables(null, null, null, null)
+                    }
+                }
                 contentDescription = null
                 alpha = 1f
-                visibility = slotVisibility(suggestion)
-                text = if (suggestion != null)
+                val targetVisibility = slotVisibility(suggestion)
+                if (visibility != targetVisibility) {
+                    visibility = targetVisibility
+                }
+                val targetText = if (suggestion != null)
                     CasingHelper.applyCasing(suggestion, currentWord, forceLeadingCapital)
                 else ""
-                gravity = if (continuousSpeechPreview) Gravity.CENTER_VERTICAL or Gravity.END else Gravity.CENTER
-                KeyboardBarTypography.applyAutoSize(this, minTextSp, maxTextSp)
-                if (continuousSpeechPreview) {
-                    TextViewCompat.setAutoSizeTextTypeWithDefaults(this, TextViewCompat.AUTO_SIZE_TEXT_TYPE_NONE)
-                    setTextSize(TypedValue.COMPLEX_UNIT_PX,
-                        KeyboardBarTypography.preferredMaxPx(context, minTextSp, maxTextSp).toFloat())
+                if (text.toString() != targetText) {
+                    text = targetText
                 }
-                includeFontPadding = false
-                minHeight = 0
-                setTextColor(themeOverride?.textAndIcons ?: Color.WHITE)
-                setTypeface(null, if (SettingsManager.getSuggestionsBold(context))
-                    android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
-                maxLines = 1
-                ellipsize = if (continuousSpeechPreview) TextUtils.TruncateAt.START else TextUtils.TruncateAt.END
-                setPadding(padH, padV, padH, padV)
-                styleSuggestionSurface(this)
-                layoutParams = weightLayoutParams
+                val targetGravity = if (continuousSpeechPreview) Gravity.CENTER_VERTICAL or Gravity.END else Gravity.CENTER
+                if (gravity != targetGravity) {
+                    gravity = targetGravity
+                }
+                if (continuousSpeechPreview) {
+                    if (TextViewCompat.getAutoSizeTextType(this) != TextViewCompat.AUTO_SIZE_TEXT_TYPE_NONE) {
+                        TextViewCompat.setAutoSizeTextTypeWithDefaults(this, TextViewCompat.AUTO_SIZE_TEXT_TYPE_NONE)
+                    }
+                    val previewTextSizePx = KeyboardBarTypography.preferredMaxPx(context, minTextSp, maxTextSp).toFloat()
+                    KeyboardBarRowGeometry.setBaseTextSize(this, previewTextSizePx)
+                } else {
+                    KeyboardBarTypography.applyAutoSize(this, minTextSp, maxTextSp)
+                }
+                if (includeFontPadding) {
+                    includeFontPadding = false
+                }
+                if (minHeight != 0) {
+                    minHeight = 0
+                }
+                val targetTextColor = themeOverride?.textAndIcons ?: Color.WHITE
+                if (currentTextColor != targetTextColor) {
+                    setTextColor(targetTextColor)
+                }
+                PlektraFonts.apply(this, suggestionWeight)
+                if (maxLines != 1) {
+                    maxLines = 1
+                }
+                val targetEllipsize = if (continuousSpeechPreview) TextUtils.TruncateAt.START else TextUtils.TruncateAt.END
+                if (ellipsize != targetEllipsize) {
+                    ellipsize = targetEllipsize
+                }
+                KeyboardBarRowGeometry.setBasePadding(this, padH, padV, padH, padV)
+                if (!canReuseButtons || appliedSuggestionSurfaceStyles[this] != surfaceStyleKey || background == null) {
+                    styleSuggestionSurface(this)
+                    appliedSuggestionSurfaceStyles[this] = surfaceStyleKey
+                }
+                val existingLp = layoutParams as? LinearLayout.LayoutParams
+                if (!canReuseButtons || existingLp == null ||
+                    existingLp.width != 0 ||
+                    existingLp.height != ViewGroup.LayoutParams.MATCH_PARENT ||
+                    existingLp.weight != targetWeight ||
+                    existingLp.marginEnd != targetMarginEnd
+                ) {
+                    layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        targetWeight
+                    ).apply {
+                        marginEnd = targetMarginEnd
+                    }
+                }
                 isClickable = suggestion != null && !previewOnly
                 isFocusable = suggestion != null && !previewOnly
                 importantForAccessibility = if (suggestion.isNullOrBlank()) {
@@ -840,16 +1043,23 @@ class FullSuggestionsBar(
                             NotificationHelper.triggerTapHapticFeedback(view)
                             onSuggestionSelectedOverride(slotIndex, suggestion)
                         }
-                    } else if (addWordCandidate != null && suggestion.equals(addWordCandidate, ignoreCase = true)) {
-                        val addDrawable = androidx.core.content.ContextCompat.getDrawable(context, android.R.drawable.ic_input_add)?.mutate()
-                        addDrawable?.setTint(rocks.pkb.plektra.inputmethod.ui.AddWordIconColor.resolve(
+                    } else if (isAddWordSlot) {
+                        val iconTint = rocks.pkb.plektra.inputmethod.ui.AddWordIconColor.resolve(
                             surface = themeOverride?.suggestion ?: DEFAULT_SUGGESTION_COLOR,
                             accent = themeOverride?.accent,
                             text = themeOverride?.textAndIcons ?: Color.WHITE
-                        ))
-                        addDrawable?.setBounds(0, 0, dpToPx(18f), dpToPx(18f))
-                        setCompoundDrawables(null, null, addDrawable, null)
-                        compoundDrawablePadding = dpToPx(6f)
+                        )
+                        val desiredDrawablePadding = dpToPx(6f)
+                        if (appliedAddWordIconTints[this] != iconTint || compoundDrawables[2] == null) {
+                            val addDrawable = androidx.core.content.ContextCompat.getDrawable(context, android.R.drawable.ic_input_add)?.mutate()
+                            addDrawable?.setTint(iconTint)
+                            addDrawable?.setBounds(0, 0, dpToPx(18f), dpToPx(18f))
+                            setCompoundDrawables(null, null, addDrawable, null)
+                            appliedAddWordIconTints[this] = iconTint
+                        }
+                        if (compoundDrawablePadding != desiredDrawablePadding) {
+                            compoundDrawablePadding = desiredDrawablePadding
+                        }
                         setOnClickListener { view ->
                             resetActionMode()
                             flashSlot(slotIndex)
@@ -967,7 +1177,7 @@ class FullSuggestionsBar(
     private fun styleActionSlot(slot: LinearLayout) {
         val slim = lastMinimalUiActive == true
         val padding = dpToPx(if (slim) 2f else 4f)
-        slot.setPadding(padding, padding, padding, padding)
+        KeyboardBarRowGeometry.setBasePadding(slot, padding, padding, padding, padding)
         for (index in 0 until slot.childCount) {
             (slot.getChildAt(index) as? ImageView)?.scaleType =
                 if (slim) ImageView.ScaleType.CENTER_INSIDE else ImageView.ScaleType.CENTER

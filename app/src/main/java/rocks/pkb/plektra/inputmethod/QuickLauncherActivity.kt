@@ -9,6 +9,8 @@ import android.graphics.Color as AndroidColor
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.KeyEvent
 import android.view.ViewGroup
@@ -18,6 +20,7 @@ import android.widget.ImageView
 import androidx.activity.compose.setContent
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
@@ -42,6 +45,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -71,6 +76,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -99,6 +105,7 @@ import rocks.pkb.plektra.ui.theme.PlektraTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.icu.text.BreakIterator
 
 class QuickLauncherActivity : LocalizedComponentActivity() {
     private var commands: List<CommandTarget> = emptyList()
@@ -124,7 +131,33 @@ class QuickLauncherActivity : LocalizedComponentActivity() {
     private var animationDurationMs by mutableStateOf(120)
     private var loadingApps by mutableStateOf(false)
     private var launchedAutomatically = false
+    /**
+     * True while the query comes from typing in the focused, running launcher. Auto-start runs only
+     * then: pausing, losing focus or a canceled key-up disarms it until the next edit.
+     */
+    private var autoStartArmed = false
+    private var resumed = false
+    private var windowFocused = false
+    private var registryLoadsInFlight = 0
     private var keyboardLayout: Map<Int, LayoutMapping> = emptyMap()
+    private var activeLayoutName: String? = null
+    /**
+     * Resolves long presses exactly as in an editor. The launcher has no editor, so the IME never
+     * sees its keys as typing and the launcher runs the long press itself.
+     */
+    private val longPressResolver by lazy {
+        AlternateCharacterManager(
+            assets = assets,
+            prefs = SettingsManager.getPreferences(this),
+            context = this,
+            activeLayoutNameProvider = { activeLayoutName }
+        ).apply {
+            reloadSymMappings()
+            reloadSymMappings2()
+        }
+    }
+    private val longPressHandler = Handler(Looper.getMainLooper())
+    private val pendingLongPresses = mutableMapOf<Int, PendingLongPress>()
     private var enterHandledOnKeyDown = false
     private var pendingDismissKeyCode: Int? = null
     /**
@@ -159,7 +192,12 @@ class QuickLauncherActivity : LocalizedComponentActivity() {
         showAliasFirst = SettingsManager.getQuickLauncherShowAliasFirst(this)
         staticTopHighlight = SettingsManager.getQuickLauncherStaticTopHighlight(this)
         staticTopHighlightColor = SettingsManager.getQuickLauncherStaticTopHighlightColor(this)
-        animationDurationMs = SettingsManager.getQuickLauncherAnimationDurationMs(this)
+        animationDurationMs = if (KeyboardMotionPolicy.animationsEnabled(this)) {
+            SettingsManager.getQuickLauncherAnimationDurationMs(this)
+        } else {
+            0
+        }
+        activeLayoutName = resolveActiveLayoutName()
         keyboardLayout = if (respectKeyboardLayout) loadActiveKeyboardLayout() else emptyMap()
         commands = quickLauncherCommandsFromCachedApps()
         loadingApps = commands.isEmpty()
@@ -213,7 +251,32 @@ class QuickLauncherActivity : LocalizedComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+    }
+
+    override fun onPause() {
+        // Long presses must not fire, nor hold back or start an auto-start, behind another window.
+        resumed = false
+        leaveInteraction()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        windowFocused = hasFocus
+        if (!hasFocus) leaveInteraction()
+    }
+
+    /** Neither a pending long press nor a later command load may then start a command. */
+    private fun leaveInteraction() {
+        invalidatePendingLongPresses()
+        autoStartArmed = false
+    }
+
     override fun onDestroy() {
+        cancelPendingLongPresses()
         quickLauncherPrefsListener?.let { listener ->
             SettingsManager.getPreferences(this).unregisterOnSharedPreferenceChangeListener(listener)
         }
@@ -302,29 +365,181 @@ class QuickLauncherActivity : LocalizedComponentActivity() {
                     return true
                 }
                 if (query.isNotEmpty()) {
-                    query = query.dropLast(1)
+                    val start = lastCharacterStart(query)
+                    onQueryRangeReplaced(start, query.length, 0)
+                    query = query.substring(0, start)
                     collapseQuerySelectionToEnd()
-                    launchedAutomatically = false
-                    refreshFilteredCommands()
+                    onQueryEdited()
                 }
                 return true
             }
         }
 
+        // A held key with a long press gives its text once, as in an editor, not repeats.
+        if ((event?.repeatCount ?: 0) > 0 && pendingLongPresses.containsKey(keyCode)) {
+            return true
+        }
+
         val text = resolveTypedText(keyCode, event)
         if (!text.isNullOrEmpty()) {
+            val longPress = longPressFor(keyCode, event, text)
+            cancelPendingLongPress(keyCode)
+            if (longPress != null) {
+                // Registered before the text goes in, so auto-start waits for the long press.
+                pendingLongPresses[keyCode] = longPress
+            }
             if (hasQuerySelection()) {
                 replaceQuerySelection(text)
             } else {
                 query += text
                 collapseQuerySelectionToEnd()
-                launchedAutomatically = false
-                refreshFilteredCommands()
+                onQueryEdited()
+            }
+            pendingLongPresses[keyCode]?.let { pending ->
+                pending.start = querySelectionStart - text.length
+                scheduleLongPress(pending)
             }
             return true
         }
 
         return false
+    }
+
+    /** [longPressText] is null or [typedText] itself where the long press changes nothing. */
+    private class PendingLongPress(val typedText: String, val longPressText: String?) {
+        /** Index in the query where [typedText] went in; negative until it is in. */
+        var start: Int = -1
+        /** True until the long press fires, is invalidated or its key comes up. */
+        var awaiting: Boolean = true
+        var runnable: Runnable? = null
+    }
+
+    /**
+     * The long press of a press that typed [typedText], or null when the key has none: then the
+     * press neither waits nor swallows repeats. As in an editor, a key with a long press keeps it
+     * even where it resolves to [typedText] itself.
+     *
+     * Resolves against the layout [resolveTypedText] typed with: none when the launcher ignores the
+     * keyboard layout. [typedText] is the text the launcher actually inserted; the launcher does
+     * no automatic capitalization, so only a held Shift makes it uppercase. Variations keep the
+     * active layout's order either way, since that order follows the layout's language, not its
+     * key positions.
+     */
+    private fun longPressFor(keyCode: Int, event: KeyEvent?, typedText: String): PendingLongPress? {
+        if (event == null || event.repeatCount > 0) return null
+        // Alt, SYM and Meta presses stay on the plain layout search, as before long presses existed.
+        if (event.isAltPressed || event.isSymPressed || event.isMetaPressed) return null
+        val longPressMode = SettingsManager.getLongPressModifier(this)
+        if (longPressMode == "shift" && !AlternateCharacterManager.eventAllowsShiftLongPress(event)) {
+            return null
+        }
+        val hasLongPress = longPressResolver.hasLongPressPath(
+            keyCode = keyCode,
+            typedText = typedText,
+            wasShifted = event.isShiftPressed,
+            layout = keyboardLayout,
+            longPressMode = longPressMode
+        )
+        if (!hasLongPress) return null
+        val longPressText = longPressResolver.resolveLongPressText(
+            keyCode = keyCode,
+            typedText = typedText,
+            wasShifted = event.isShiftPressed,
+            layout = keyboardLayout,
+            longPressMode = longPressMode
+        )
+        return PendingLongPress(typedText, longPressText)
+    }
+
+    private fun scheduleLongPress(pending: PendingLongPress) {
+        val runnable = Runnable {
+            pending.awaiting = false
+            pending.runnable = null
+            applyLongPress(pending)
+        }
+        pending.runnable = runnable
+        longPressHandler.postDelayed(runnable, SettingsManager.getLongPressThreshold(SettingsManager.getPreferences(this)))
+    }
+
+    /** Puts the long-press text in place of the typed text, if the query still holds it there. */
+    private fun applyLongPress(pending: PendingLongPress) {
+        if (closing) return
+        val start = pending.start
+        val end = start + pending.typedText.length
+        val longPressText = pending.longPressText
+        if (
+            longPressText == null || longPressText == pending.typedText ||
+            start < 0 || end > query.length || query.substring(start, end) != pending.typedText
+        ) {
+            maybeAutoLaunch()
+            return
+        }
+        val delta = longPressText.length - pending.typedText.length
+        query = query.substring(0, start) + longPressText + query.substring(end)
+        if (querySelectionStart >= end) querySelectionStart += delta
+        if (querySelectionEnd >= end) querySelectionEnd += delta
+        pendingLongPresses.values.forEach { other ->
+            if (other !== pending && other.start >= end) other.start += delta
+        }
+        onQueryEdited()
+    }
+
+    /** After the user changed the query: filters anew and may auto-start a single match. */
+    private fun onQueryEdited() {
+        // Keys that still reach a paused or unfocused launcher edit the query but never arm it.
+        autoStartArmed = resumed && windowFocused
+        launchedAutomatically = false
+        refreshFilteredCommands()
+    }
+
+    private fun cancelPendingLongPress(keyCode: Int): PendingLongPress? {
+        val pending = pendingLongPresses.remove(keyCode) ?: return null
+        pending.runnable?.let(longPressHandler::removeCallbacks)
+        pending.runnable = null
+        return pending
+    }
+
+    private fun cancelPendingLongPresses() {
+        pendingLongPresses.keys.toList().forEach(::cancelPendingLongPress)
+    }
+
+    /**
+     * Stops [pending] from firing. The entry stays until its key comes up, so the key's repeats
+     * still add nothing.
+     */
+    private fun invalidateLongPress(pending: PendingLongPress) {
+        pending.runnable?.let(longPressHandler::removeCallbacks)
+        pending.runnable = null
+        pending.awaiting = false
+    }
+
+    private fun invalidatePendingLongPresses() {
+        pendingLongPresses.values.forEach(::invalidateLongPress)
+    }
+
+    /**
+     * Keeps pending long presses in step with an edit that replaced the query range [start, end)
+     * with [replacementLength] characters: one the edit touches no longer fires, later ones move.
+     */
+    private fun onQueryRangeReplaced(start: Int, end: Int, replacementLength: Int) {
+        val delta = replacementLength - (end - start)
+        pendingLongPresses.values.forEach { pending ->
+            if (pending.start < 0) return@forEach
+            val pendingEnd = pending.start + pending.typedText.length
+            when {
+                pendingEnd <= start -> Unit
+                pending.start >= end -> pending.start += delta
+                else -> invalidateLongPress(pending)
+            }
+        }
+    }
+
+    /** Start of the last user-perceived character, so DEL never splits a surrogate pair or emoji. */
+    private fun lastCharacterStart(text: String): Int {
+        val iterator = BreakIterator.getCharacterInstance()
+        iterator.setText(text)
+        val start = iterator.preceding(text.length)
+        return if (start == BreakIterator.DONE) 0 else start
     }
 
     internal fun debugQueryText(): String = query
@@ -350,6 +565,7 @@ class QuickLauncherActivity : LocalizedComponentActivity() {
         val start = querySelectionStart.coerceIn(0, query.length)
         val end = querySelectionEnd.coerceIn(0, query.length)
         if (end > start) {
+            onQueryRangeReplaced(start, end, replacement.length)
             query = query.substring(0, start) + replacement + query.substring(end)
             querySelectionStart = start + replacement.length
             querySelectionEnd = querySelectionStart
@@ -357,8 +573,7 @@ class QuickLauncherActivity : LocalizedComponentActivity() {
             query += replacement
             collapseQuerySelectionToEnd()
         }
-        launchedAutomatically = false
-        refreshFilteredCommands()
+        onQueryEdited()
     }
 
     /** Copies only the active selection; returns false (clipboard untouched) without one. */
@@ -393,6 +608,8 @@ class QuickLauncherActivity : LocalizedComponentActivity() {
     }
 
     private fun handleQuickLauncherKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        // A canceled press, Back and Escape included, disarms auto-start until the next edit.
+        if (event?.isCanceled == true) autoStartArmed = false
         if (closing) {
             pendingDismissKeyCode = null
             enterHandledOnKeyDown = false
@@ -408,6 +625,11 @@ class QuickLauncherActivity : LocalizedComponentActivity() {
 
         if (keyCode == KeyEvent.KEYCODE_CTRL_LEFT || keyCode == KeyEvent.KEYCODE_CTRL_RIGHT) {
             return true
+        }
+
+        cancelPendingLongPress(keyCode)?.let { pending ->
+            // A short press ends here: auto-start, held back for the long press, may run now.
+            if (pending.awaiting) maybeAutoLaunch()
         }
 
         if (keyCode == KeyEvent.KEYCODE_ENTER) {
@@ -442,6 +664,10 @@ class QuickLauncherActivity : LocalizedComponentActivity() {
     }
 
     private fun maybeAutoLaunch() {
+        // While a long press may still change the query, the single match can still change.
+        if (pendingLongPresses.values.any { it.awaiting }) return
+        // Only typing in the running, focused launcher starts a command by itself.
+        if (!autoStartArmed || !resumed || !windowFocused) return
         if (autoStartSingle && query.isNotBlank() && filteredCommands.size == 1 && !launchedAutomatically) {
             launchedAutomatically = true
             launchCommand(filteredCommands.first())
@@ -501,12 +727,22 @@ class QuickLauncherActivity : LocalizedComponentActivity() {
     private fun beginClosing() {
         if (closing) return
         closing = true
+        cancelPendingLongPresses()
         pendingDismissKeyCode = null
         enterHandledOnKeyDown = false
     }
 
 
     internal fun debugIsClosing(): Boolean = closing
+
+    internal fun debugIsLoadingCommands(): Boolean = registryLoadsInFlight > 0
+
+    internal fun debugSetCommands(commands: List<CommandTarget>) {
+        this.commands = commands
+        loadingApps = false
+        launchedAutomatically = false
+        refreshFilteredCommands()
+    }
 
     private fun isDismissKey(keyCode: Int): Boolean {
         return keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE
@@ -544,9 +780,14 @@ class QuickLauncherActivity : LocalizedComponentActivity() {
     }
 
     private fun reloadCommandsFromRegistry() {
+        registryLoadsInFlight += 1
         lifecycleScope.launch {
-            val loadedCommands = withContext(Dispatchers.IO) {
-                CommandRegistry(this@QuickLauncherActivity).getCommands(CommandSurface.QuickLauncher)
+            val loadedCommands = try {
+                withContext(Dispatchers.IO) {
+                    CommandRegistry(this@QuickLauncherActivity).getCommands(CommandSurface.QuickLauncher)
+                }
+            } finally {
+                registryLoadsInFlight -= 1
             }
             commands = loadedCommands
             loadingApps = false
@@ -588,8 +829,8 @@ class QuickLauncherActivity : LocalizedComponentActivity() {
         }
     }
 
-    private fun loadActiveKeyboardLayout(): Map<Int, LayoutMapping> {
-        val layoutName = try {
+    private fun resolveActiveLayoutName(): String {
+        return try {
             val imm = getSystemService(InputMethodManager::class.java)
             AdditionalSubtypeUtils.resolveActiveLayout(
                 assets,
@@ -599,6 +840,10 @@ class QuickLauncherActivity : LocalizedComponentActivity() {
         } catch (error: Exception) {
             SettingsManager.getKeyboardLayout(this)
         }
+    }
+
+    private fun loadActiveKeyboardLayout(): Map<Int, LayoutMapping> {
+        val layoutName = activeLayoutName ?: resolveActiveLayoutName()
         return JsonLayoutLoader.loadLayout(assets, layoutName, this).orEmpty()
     }
 
@@ -606,7 +851,13 @@ class QuickLauncherActivity : LocalizedComponentActivity() {
         if (respectKeyboardLayout) {
             keyboardLayout[keyCode]
                 ?.let { mapping ->
-                    val mappedText = LayoutMappingRepository.resolveText(mapping, event?.isShiftPressed == true)
+                    // A multi-tap key types its first tap, as the first tap in an editor does; the
+                    // launcher does not cycle through the further taps.
+                    val mappedText = LayoutMappingRepository.resolveText(
+                        mapping,
+                        event?.isShiftPressed == true,
+                        tapIndex = 0
+                    )
                     if (!mappedText.isNullOrEmpty()) {
                         return mappedText
                     }
@@ -717,10 +968,14 @@ private fun QuickLauncherSheet(
 
     AnimatedVisibility(
         visibleState = visible,
-        enter = slideInVertically(
-            initialOffsetY = { it },
-            animationSpec = tween(durationMillis = animationDurationMs)
-        ) + fadeIn(animationSpec = tween(durationMillis = (animationDurationMs / 2).coerceAtLeast(0))),
+        enter = if (animationDurationMs <= 0) {
+            EnterTransition.None
+        } else {
+            slideInVertically(
+                initialOffsetY = { it },
+                animationSpec = tween(durationMillis = animationDurationMs)
+            ) + fadeIn(animationSpec = tween(durationMillis = (animationDurationMs / 2).coerceAtLeast(0)))
+        },
         // Closing finishes the activity at once, see requestAnimatedDismiss().
         exit = ExitTransition.None
     ) {
@@ -728,8 +983,8 @@ private fun QuickLauncherSheet(
             modifier = Modifier
                 .fillMaxWidth(widthFraction)
                 .heightIn(max = maxSheetHeight),
-            shape = if (isCollapsedPill) RoundedCornerShape(28.dp) else MaterialTheme.shapes.large,
-            color = if (isCollapsedPill) Color.Transparent else MaterialTheme.colorScheme.surface,
+            shape = if (isCollapsedPill) RoundedCornerShape(28.dp) else RoundedCornerShape(24.dp),
+            color = if (isCollapsedPill) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
             tonalElevation = 0.dp,
             shadowElevation = 0.dp
         ) {
@@ -751,7 +1006,8 @@ private fun QuickLauncherSheet(
                         Text(
                             text = stringResource(R.string.quick_launcher_title),
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.semantics { heading() }
                         )
                     }
 
@@ -759,7 +1015,7 @@ private fun QuickLauncherSheet(
                 }
 
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -924,14 +1180,9 @@ private sealed class QuickLauncherEntry {
 
 @Composable
 private fun QuickLauncherSectionHeader(label: String) {
-    Text(
-        text = label,
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+    rocks.pkb.plektra.SettingsSectionDivider(
+        label = label,
+        level = rocks.pkb.plektra.SettingsHeadingLevel.SUBSECTION
     )
 }
 
@@ -974,14 +1225,14 @@ private fun QuickLauncherCommandRow(
             } else if (rowTint != null) {
                 rowTint
             } else {
-                MaterialTheme.colorScheme.surface
+                MaterialTheme.colorScheme.surfaceContainerLow
             },
             contentColor = if (isTopMatch) {
                 MaterialTheme.colorScheme.onPrimaryContainer
             } else {
                 MaterialTheme.colorScheme.onSurface
             },
-            shape = MaterialTheme.shapes.medium,
+            shape = RoundedCornerShape(16.dp),
             border = if (highlightFavorites && isFavorite) {
                 val borderColor = if (favoriteColor == SettingsManager.QUICK_LAUNCHER_DYNAMIC_FAVORITE_COLOR) {
                     commandIconDerivedColor(command, alpha = 0.95f)
@@ -1000,10 +1251,13 @@ private fun QuickLauncherCommandRow(
                 )
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                modifier = Modifier
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 CommandRowIcon(command)
+                val marqueeEnabled = KeyboardMotionPolicy.decorativeRedrawsEnabled(LocalContext.current)
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -1014,16 +1268,16 @@ private fun QuickLauncherCommandRow(
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = if (isTopMatch) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
-                        overflow = TextOverflow.Clip,
-                        modifier = Modifier.basicMarquee()
+                        overflow = if (marqueeEnabled) TextOverflow.Clip else TextOverflow.Ellipsis,
+                        modifier = if (marqueeEnabled) Modifier.basicMarquee() else Modifier
                     )
                     Text(
                         text = command.subtitle ?: command.source.displayLabel,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        overflow = TextOverflow.Clip,
-                        modifier = Modifier.basicMarquee()
+                        overflow = if (marqueeEnabled) TextOverflow.Clip else TextOverflow.Ellipsis,
+                        modifier = if (marqueeEnabled) Modifier.basicMarquee() else Modifier
                     )
                 }
                 if (isTopMatch) {
@@ -1082,13 +1336,14 @@ private fun QuickLauncherEntryContextMenu(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val marqueeEnabled = KeyboardMotionPolicy.decorativeRedrawsEnabled(LocalContext.current)
             Text(
                 text = command.label,
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
-                overflow = TextOverflow.Clip,
-                modifier = Modifier.basicMarquee()
+                overflow = if (marqueeEnabled) TextOverflow.Clip else TextOverflow.Ellipsis,
+                modifier = if (marqueeEnabled) Modifier.basicMarquee() else Modifier
             )
             OutlinedTextField(
                 value = aliasText,

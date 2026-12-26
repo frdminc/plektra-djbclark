@@ -28,49 +28,39 @@ data class ReleaseNotesSummary(
             val language = normalizeReleaseNotesLanguage(languageTag)
             return ReleaseNotesSummary(
                 version = version,
-                title = when (language) {
-                    "de" -> "Plektra $version"
-                    "it" -> "Plektra $version"
-                    else -> "Plektra $version"
-                },
+                title = "Plektra $version",
                 highlights = when (language) {
                     "de" -> listOf(
-                        "Die neu gestalteten Einstellungen sind durchsuchbar, direkt verlinkbar und zuverlässiger navigierbar.",
-                        "Plektra passt sich sauberer an das gerundete Display des Titan 2 Elite an. Clicks-Tastaturen erhalten eigene Steuerungen und zuverlässigere Eingabe.",
-                        "Die Bildschirmtastatur bietet eigene Themes, Presets, Software-Modifier, Zahlenreihe und bessere Barrierefreiheit."
+                        "Dein persönliches Wörterbuch kann häufig verwendete Wörter direkt auf dem Gerät lernen.",
+                        "Trainiere Tempo und Genauigkeit in 19 Sprachen."
                     )
                     "it" -> listOf(
-                        "Le impostazioni ridisegnate sono ricercabili, collegabili direttamente e più affidabili da navigare.",
-                        "Plektra si adatta meglio al display arrotondato del Titan 2 Elite. Le tastiere Clicks ricevono controlli dedicati e un input più affidabile.",
-                        "La tastiera su schermo offre temi, preset, modificatori software, riga numerica e accessibilità migliorata."
+                        "Il dizionario personale può imparare sul dispositivo le parole che usi spesso.",
+                        "Esercita velocità e precisione in 19 lingue."
                     )
                     else -> listOf(
-                        "Redesigned Settings are searchable, directly linkable, and more reliable to navigate.",
-                        "Plektra fits the Titan 2 Elite’s rounded display more cleanly. Clicks keyboards gain dedicated controls and more reliable input.",
-                        "The on-screen keyboard adds custom themes, presets, software modifiers, a number row, and better accessibility."
+                        "Your personal dictionary can learn the words you use often, right on your device.",
+                        "Practice speed and accuracy in 19 languages."
                     )
                 },
                 improvements = when (language) {
                     "de" -> listOf(
-                        "Snippets, Emoji- und Symbol-Shortcodes sowie feinere Satzzeichenregeln beschleunigen wiederkehrende Eingaben.",
-                        "Vorschläge können mehrere Wörterbücher und lokal gelernte nächste Wörter verwenden.",
-                        "Neue Sprachressourcen, darunter Griechisch, ergänzen aktualisierte Unicode- und Emoji-Daten."
+                        "Mit der physischen Tastatur kannst du die schmale Leiste verwenden oder die ganze Bildschirmfläche für deine App freihalten.",
+                        "Über das Teilen-Menü kannst du Texte und Dateien übernehmen. Textbausteine unterstützen {date}, {time} und {clipboard}."
                     )
                     "it" -> listOf(
-                        "Snippet, shortcode per emoji e simboli e regole di punteggiatura più precise velocizzano l'inserimento ricorrente.",
-                        "I suggerimenti possono usare più dizionari e sequenze di parole successive apprese localmente.",
-                        "Nuove risorse linguistiche, incluso il greco, accompagnano dati Unicode ed emoji aggiornati."
+                        "Con la tastiera fisica puoi usare la barra compatta o lasciare tutto lo schermo alle tue app.",
+                        "Ricevi testi e file dal menu di condivisione di Android. Gli snippet supportano {date}, {time} e {clipboard}."
                     )
                     else -> listOf(
-                        "Snippets, emoji and symbol shortcodes, and refined punctuation rules speed up recurring input.",
-                        "Suggestions can use multiple dictionaries and locally learned next-word sequences.",
-                        "New language resources, including Greek, accompany updated Unicode and emoji data."
+                        "When you type on physical keys, use the slim bar or give the entire screen to your app.",
+                        "Send text and files to Plektra from the Android share menu. Snippets support {date}, {time} and {clipboard}."
                     )
                 },
                 bugFixes = when (language) {
-                    "de" -> listOf("Candidate- und Emoji-Oberflächen reagieren zuverlässiger; Importe, Backup-Archive und eigene Tippgeräusche werden strenger geprüft.")
-                    "it" -> listOf("Le superfici dei candidati e delle emoji sono più affidabili; importazioni, archivi di backup e suoni personalizzati vengono convalidati con maggiore rigore.")
-                    else -> listOf("Candidate and emoji surfaces are more reliable; imports, backup archives, and custom typing sounds receive stricter validation.")
+                    "de" -> listOf("Wenn du ein Wort markierst, siehst du die Vorschläge für dieses Wort. In Perplexity startet Enter mit der Standardeinstellung die Suche und Umschalt+Enter fügt einen Zeilenumbruch ein.")
+                    "it" -> listOf("I suggerimenti seguono la parola selezionata. In Perplexity, con le impostazioni predefinite, Invio avvia la ricerca e Maiusc+Invio va a capo.")
+                    else -> listOf("Suggestions follow the word you select. By default in Perplexity, Enter starts a search and Shift+Enter adds a line break.")
                 },
                 docsUrl = when (language) {
                     "de" -> "https://pkb.rocks/de/"

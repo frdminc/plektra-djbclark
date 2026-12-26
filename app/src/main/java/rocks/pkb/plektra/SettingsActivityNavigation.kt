@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.net.Uri
+import rocks.pkb.plektra.dictionaries.InstalledDictionariesActivity
 
 internal fun Context.settingsActivity(): Activity = when (this) {
     is Activity -> this
@@ -64,6 +66,51 @@ internal fun Intent.settingsPage(): SettingsPage {
             ?: KeyboardsDevicesDestination.Main)
 }
 
+private const val CHILD_PREFIX = "settings.child."
+
+/** Resolve before Compose reads the page, including any visible fallback and nested pages. */
+internal fun Intent.prepareSettingLink(context: Context): SettingEntry? {
+    val entry = data?.let(SettingLinkRegistry::parseSettingLinkUri)
+        ?.let(SettingLinkRegistry::byId) ?: return null
+    val target = SettingLinkRegistry.visibleTarget(context, entry)
+    if (target.id != entry.id) data = Uri.parse(SettingLinkRegistry.buildLink(target.id))
+    putSettingsPage(target.route.toSettingsPage())
+    putSettingChildren(target.route)
+    return target
+}
+
+internal fun Intent.putSettingChildren(route: SettingRoute) = apply {
+    extras?.keySet()?.filter { it.startsWith(CHILD_PREFIX) }?.forEach { removeExtra(it) }
+    route.childPages.forEach { (section, page) -> putExtra(CHILD_PREFIX + section, page) }
+}
+
+internal fun Intent.matchesSettingChildren(route: SettingRoute): Boolean =
+    extras?.keySet().orEmpty().count { it.startsWith(CHILD_PREFIX) } == route.childPages.size &&
+        route.childPages.all { (section, page) -> getStringExtra(CHILD_PREFIX + section) == page }
+
+internal fun SettingEntry.externalSettingIntent(context: Context): Intent? = when {
+    route.languageModels -> Intent(context, InstalledDictionariesActivity::class.java)
+        .putExtra(InstalledDictionariesActivity.EXTRA_SHOW_MODELS, true)
+    route.symCustomization -> Intent(context, SymCustomizationActivity::class.java)
+        .putExtra(SymCustomizationActivity.EXTRA_SETTING_ID, id)
+    else -> null
+}
+
+internal fun openSettingEntryByLink(context: Context, id: String) {
+    openSettingEntryByLink(context, requireNotNull(SettingLinkRegistry.byId(id)) { "Unknown setting $id" })
+}
+
+internal fun openSettingEntryByLink(context: Context, entry: SettingEntry) {
+    val target = SettingLinkRegistry.visibleTarget(context, entry)
+    context.startActivity(target.externalSettingIntent(context)
+        ?: Intent(context, SettingsActivity::class.java).apply {
+            data = Uri.parse(SettingLinkRegistry.buildLink(target.id))
+            if (context is android.app.Service) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        })
+}
+
 internal fun openSettingsPage(context: Context, page: SettingsPage) {
     context.startActivity(Intent(context, SettingsActivity::class.java).putSettingsPage(page))
 }
@@ -100,14 +147,14 @@ internal fun settingsChild(context: Context, section: String): String? =
     context.settingsPageIntent().getStringExtra(settingsChildExtraKey(section))
 
 /**
- * Records the page a screen resolved for [section] on the hosting activity's intent, so a
+ * Records the page a screen resolved for [section] on the shown page's intent, so a
  * child opened from it inherits the page even when it was derived from the setting-link
  * `data` (which [openSettingsChild] clears) rather than from a child extra.
  */
 internal fun rememberSettingsChild(context: Context, section: String, page: String) {
-    context.settingsActivity().intent.putExtra(settingsChildExtraKey(section), page)
+    context.settingsPageIntent().putExtra(settingsChildExtraKey(section), page)
 }
 
-/** The setting-link id the hosting activity was opened with, if any. */
+/** The setting-link id the hosting activity was opened with, if any; a pane page has none. */
 internal fun settingsLinkId(context: Context): String? =
-    context.settingsActivity().intent.data?.let(SettingLinkRegistry::parseSettingLinkUri)
+    context.settingsPageIntent().data?.let(SettingLinkRegistry::parseSettingLinkUri)

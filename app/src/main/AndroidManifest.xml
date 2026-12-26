@@ -195,14 +195,29 @@
         <!-- Activity per la personalizzazione SYM -->
         <activity
             android:name=".SymCustomizationActivity"
+            android:windowSoftInputMode="adjustResize"
             android:exported="false"
             android:label="@string/sym_customize_title"
             android:theme="@style/Theme.Plektra" />
         
-        <activity android:name=".KeyboardLayoutActivity" android:exported="false" android:theme="@style/Theme.Plektra" />
+        <activity
+            android:name=".KeyboardLayoutActivity"
+            android:windowSoftInputMode="adjustResize"
+            android:exported="false"
+            android:theme="@style/Theme.Plektra" />
         <activity android:name=".NotesActivity" android:exported="false"
             android:configChanges="keyboard|keyboardHidden|navigation"
             android:label="@string/notes_title" android:theme="@style/Theme.Plektra" />
+
+        <activity android:name=".training.KeyCorrectionActivity" android:exported="false"
+            android:label="@string/software_keyboard_key_correction_title" android:theme="@style/Theme.Plektra" />
+
+        <receiver android:name=".training.TypingTrainingReminderReceiver" android:exported="false" />
+
+        <activity android:name=".training.TypingTrainingActivity" android:exported="false"
+            android:label="@string/typing_training_title" android:theme="@style/Theme.Plektra"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity android:name=".CornerCalibrationActivity" android:exported="false"
             android:label="Displaykurve kalibrieren" android:theme="@style/Theme.Plektra" />
@@ -210,6 +225,7 @@
         <!-- Activity per le impostazioni -->
         <activity
             android:name=".SettingsActivity"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="keyboard|keyboardHidden|navigation"
             android:exported="true"
             android:label="@string/settings_title"
@@ -262,18 +278,21 @@
         <!-- Activity per gestire le lingue degli input method subtypes -->
         <activity
             android:name=".LanguagesActivity"
+            android:windowSoftInputMode="adjustResize"
             android:exported="false"
             android:label="@string/languages_title"
             android:theme="@style/Theme.Plektra" />
         
         <activity
             android:name=".dictionaries.InstalledDictionariesActivity"
+            android:windowSoftInputMode="adjustResize"
             android:exported="false"
             android:label="@string/installed_dictionaries_title"
             android:theme="@style/Theme.Plektra.InstalledDictionariesAnimation" />
 
         <activity
             android:name=".layout.OnlineLayoutsActivity"
+            android:windowSoftInputMode="adjustResize"
             android:exported="false"
             android:label="@string/online_layouts_title"
             android:theme="@style/Theme.Plektra" />
@@ -334,7 +353,7 @@
         <service
             android:name=".inputmethod.ClicksLauncherButtonAccessibilityService"
             android:exported="true"
-            android:label="@string/clicks_launcher_interception_service_label"
+            android:label="${accessibilityServiceLabel}"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

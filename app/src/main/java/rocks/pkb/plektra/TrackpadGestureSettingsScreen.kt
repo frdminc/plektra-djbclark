@@ -55,7 +55,7 @@ fun TrackpadGestureSettingsScreen(
     var deleteSwipeThreshold by remember {
         mutableStateOf(SettingsManager.getTrackpadDeleteSwipeThreshold(context))
     }
-    var showTutorialDialog by remember { mutableStateOf(false) }
+    var showTutorialDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     // Turning on while Screen trackpad is on asks first (TrackpadFeatureExclusivity).
     var confirmEnable by remember { mutableStateOf(false) }
     // Follow the Screen trackpad page, a restore or the IME's reconcile while this page is up.
@@ -65,7 +65,7 @@ fun TrackpadGestureSettingsScreen(
         trackpadGesturePageFor(settingsChild(context, TRACKPAD_CHILD_SECTION), settingsLinkId(context))
     }
     var showSensitivitySettings by remember { mutableStateOf(initialPage == TrackpadGesturePage.Sensitivity) }
-    // djb/screen-trackpad: child page (hold a key, swipe anywhere on the screen to move the cursor).
+    // child page (hold a key, swipe anywhere on the screen to move the cursor).
     // Opened from its row it is its own activity (Back finishes it); opened by a setting link it
     // replaces this screen in place (Back returns to the gesture settings).
     val screenTrackpadIsOwnActivity = remember {
@@ -82,7 +82,6 @@ fun TrackpadGestureSettingsScreen(
     var swipeToDelete by remember { mutableStateOf(SettingsManager.getSwipeToDelete(context)) }
     var swipeToDeleteProvider by remember { mutableStateOf(SettingsManager.getSwipeToDeleteProvider(context)) }
     var swipeToDeleteProviderMenuExpanded by remember { mutableStateOf(false) }
-    val highlightedSettingId = LocalSettingHighlightId.current
     val trackpadProviderOptions = listOf(
         SettingsManager.TRACKPAD_PROVIDER_NATIVE_IME to stringResource(R.string.trackpad_provider_native_ime),
         SettingsManager.TRACKPAD_PROVIDER_SHIZUKU to stringResource(R.string.trackpad_provider_shizuku)
@@ -93,6 +92,7 @@ fun TrackpadGestureSettingsScreen(
     )
 
 
+    val highlightedSettingId = LocalSettingHighlightId.current
     LaunchedEffect(highlightedSettingId) {
         when (highlightedSettingId) {
             SettingLinkIds.TRACKPAD_SUGGESTION_SWIPE_THRESHOLD,
@@ -132,7 +132,7 @@ fun TrackpadGestureSettingsScreen(
         }
     }
 
-    // djb/screen-trackpad: the child page brings its own top bar
+    // the child page brings its own top bar
     if (showScreenTrackpadSettings) {
         BackHandler(enabled = !screenTrackpadIsOwnActivity) { showScreenTrackpadSettings = false }
         ScreenTrackpadSettingsScreen(
@@ -429,7 +429,7 @@ fun TrackpadGestureSettingsScreen(
                 trailing = { SettingsValueText("${suggestionSwipeThreshold.toInt()} / ${deleteSwipeThreshold.toInt()}") }
             )
 
-            // djb/screen-trackpad: row opening the screen trackpad child page
+            // row opening the screen trackpad child page
             SettingsNavigationRow(
                 title = stringResource(R.string.screen_trackpad_title),
                 description = stringResource(R.string.screen_trackpad_description),
@@ -473,6 +473,7 @@ fun TrackpadGestureSettingsScreen(
     // Tutorial Dialog
     if (showTutorialDialog) {
         TrackpadTutorialDialog(
+            requiresShizuku = trackpadProvider == SettingsManager.TRACKPAD_PROVIDER_SHIZUKU,
             onDismiss = { showTutorialDialog = false }
         )
     }
@@ -535,7 +536,7 @@ private fun TrackpadSensitivitySlider(
                 Icon(
                     imageVector = Icons.Filled.Speed,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = SettingsColors.icon(),
                     modifier = Modifier.size(24.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -573,10 +574,11 @@ private fun TrackpadSensitivitySlider(
  */
 @Composable
 fun TrackpadTutorialDialog(
+    requiresShizuku: Boolean,
     onDismiss: () -> Unit
 ) {
-    var currentPage by remember { mutableStateOf(0) }
-    val pages = listOf(
+    var currentPage by androidx.compose.runtime.saveable.rememberSaveable(requiresShizuku) { mutableStateOf(0) }
+    val pages = listOfNotNull(
         TutorialPage(
             title = stringResource(R.string.trackpad_tutorial_welcome_title),
             description = stringResource(R.string.trackpad_tutorial_welcome_description),
@@ -587,11 +589,11 @@ fun TrackpadTutorialDialog(
             description = stringResource(R.string.trackpad_tutorial_how_it_works_description),
             icon = Icons.Filled.Swipe
         ),
-        TutorialPage(
+        if (requiresShizuku) TutorialPage(
             title = stringResource(R.string.trackpad_tutorial_shizuku_required_title),
             description = stringResource(R.string.trackpad_tutorial_shizuku_required_description),
             icon = Icons.Filled.Security
-        ),
+        ) else null,
         TutorialPage(
             title = stringResource(R.string.trackpad_tutorial_tips_title),
             description = stringResource(R.string.trackpad_tutorial_tips_description),
@@ -608,8 +610,10 @@ fun TrackpadTutorialDialog(
             )
         },
         text = {
+            val scroll = rememberScrollState()
+            LaunchedEffect(currentPage) { scroll.scrollTo(0) }
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().verticalScroll(scroll),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(

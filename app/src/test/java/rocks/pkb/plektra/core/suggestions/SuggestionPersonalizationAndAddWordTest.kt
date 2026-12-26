@@ -1,21 +1,26 @@
 package rocks.pkb.plektra.core.suggestions
 
 import android.content.Context
+import android.os.Binder
 import android.os.Looper
 import android.text.InputType
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.View
-import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import java.lang.reflect.Proxy
+import java.time.Duration
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.Job
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,7 +36,13 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import rocks.pkb.plektra.SettingsManager
 import rocks.pkb.plektra.core.InputContextState
+import rocks.pkb.plektra.inputmethod.AlternateCharacterManager
+import rocks.pkb.plektra.inputmethod.CandidatesBarController
+import rocks.pkb.plektra.inputmethod.DeviceSpecific
+import rocks.pkb.plektra.inputmethod.KeyboardVisibilityController
 import rocks.pkb.plektra.inputmethod.PhysicalKeyboardInputMethodService
+import rocks.pkb.plektra.inputmethod.StatusBarController
+import rocks.pkb.plektra.inputmethod.suggestions.ui.FullSuggestionsBar
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -118,6 +129,46 @@ class SuggestionPersonalizationAndAddWordTest {
     }
 
     @Test
+    fun frenchElisionUsesOnlyActiveFrenchDictionaryAtBoundary() {
+        val german = FakeDictionaryRepository().apply {
+            isReady = true
+            addTestEntry("Etat", 245)
+        }
+        val french = FakeDictionaryRepository().apply {
+            isReady = true
+            addTestEntry("état", 230)
+            addTestEntry("école", 230)
+        }
+        val english = FakeDictionaryRepository().apply { isReady = true }
+        var active = listOf(Locale.ENGLISH, Locale.FRENCH)
+        val controller = SuggestionController(
+            context, context.assets,
+            settingsProvider = { SuggestionSettings(textReplacementsEnabled = false, autoReplaceOnSpaceEnter = true) },
+            onSuggestionsUpdated = { snapshots.add(it) },
+            currentLocale = Locale.GERMAN,
+            dictionaryRepositoryFactory = { _, _, _, locale, _ ->
+                when (locale.language) {
+                    "en" -> english
+                    "fr" -> french
+                    else -> german
+                }
+            },
+            nextWordPredictorOverride = NextWordPredictor(store),
+            activeSuggestionLocalesProvider = { active }
+        ).also { controllers.add(it) }
+        fun complete(word: String): String {
+            controller.onInputFinished()
+            val connection = ReplacementEditor(context, word)
+            controller.onBoundaryKey(KeyEvent.KEYCODE_SPACE, null, connection, ' ')
+            return connection.text
+        }
+        assertEquals("l’état ", complete("l’etat"))
+        assertEquals("l’école ", complete("l’ecole"))
+        active = listOf(Locale.ENGLISH)
+        assertEquals("l’ecole ", complete("l’ecole"))
+    }
+
+    @Test
     fun starterWordsWithoutPersonalizationComeFromTheBundledDictionaryOnly() {
         fakeRepository.addTestEntry("secretuser", 255, SuggestionSource.USER)
         var personalizationEnabled = true
@@ -132,7 +183,7 @@ class SuggestionPersonalizationAndAddWordTest {
         personalizationEnabled = false
         controller.onContextReset()
         controller.readInitialContext(emptyInputConnection())
-        val starters = snapshots.last()
+        val starters = waitForSuggestionCandidates("hello", "ich", "help")
         assertEquals(listOf("hello", "ich", "help"), starters.map { it.candidate })
         assertTrue(starters.all { it.kind == SuggestionKind.STARTER_WORD && it.source == SuggestionSource.MAIN })
         assertFalse(controller.currentSuggestions().any { it.candidate == "secretuser" || it.candidate == "badstart" })
@@ -143,7 +194,7 @@ class SuggestionPersonalizationAndAddWordTest {
         assertTrue(snapshots.last().isEmpty())
         typeWord(controller, "dann")
         pressPeriod(controller)
-        assertEquals(listOf("hello", "ich", "help"), snapshots.last().map { it.candidate })
+        assertEquals(listOf("hello", "ich", "help"), waitForSuggestionCandidates("hello", "ich", "help").map { it.candidate })
     }
 
     @Test
@@ -165,15 +216,15 @@ class SuggestionPersonalizationAndAddWordTest {
     @Test
     fun neutralStartersRemainAfterASpaceFollowingAFullStop() {
         val controller = newController(personalizationProvider = { false }, starterWordsProvider = { true })
-        val editor = RecordingInputConnection(context, "Ich.")
+        val editor = ReplacementEditor(context, "Ich.")
         val starters = listOf("hello", "ich", "help")
         controller.readInitialContext(editor)
-        assertEquals(starters, controller.currentSuggestions().map { it.candidate })
+        assertEquals(starters, waitForSuggestionCandidates(*starters.toTypedArray()).map { it.candidate })
 
         controller.onBoundaryKey(KeyEvent.KEYCODE_SPACE, null, editor, ' ')
 
         assertEquals("Ich. ", editor.text)
-        assertEquals(starters, controller.currentSuggestions().map { it.candidate })
+        assertEquals(starters, waitForSuggestionCandidates(*starters.toTypedArray()).map { it.candidate })
         controller.onBoundaryKey(KeyEvent.KEYCODE_SLASH, null, editor, '/')
         assertTrue(controller.currentSuggestions().isEmpty())
     }
@@ -183,7 +234,7 @@ class SuggestionPersonalizationAndAddWordTest {
         fakeRepository.isReady = false
         fakeRepository.isLoadStarted = true
         val controller = newController(personalizationProvider = { false }, starterWordsProvider = { true })
-        val editor = RecordingInputConnection(context, "Ich")
+        val editor = ReplacementEditor(context, "Ich")
 
         controller.onBoundaryKey(KeyEvent.KEYCODE_PERIOD, null, editor, '.')
 
@@ -209,10 +260,10 @@ class SuggestionPersonalizationAndAddWordTest {
 
         // After a sentence end or in an empty field they are offered.
         controller.onCursorMoved(textBeforeCursor("Ich bin da. "))
-        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(200))
-        assertEquals(listOf("hello", "ich", "help"), controller.currentSuggestions().map { it.candidate })
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(120))
+        assertEquals(listOf("hello", "ich", "help"), waitForSuggestionCandidates("hello", "ich", "help").map { it.candidate })
         controller.onSettingsChanged(textBeforeCursor(""))
-        assertEquals(listOf("hello", "ich", "help"), controller.currentSuggestions().map { it.candidate })
+        assertEquals(listOf("hello", "ich", "help"), waitForSuggestionCandidates("hello", "ich", "help").map { it.candidate })
         controller.onContextReset()
         controller.readInitialContext(textBeforeCursor("ich "))
         assertTrue(controller.currentSuggestions().isEmpty())
@@ -224,14 +275,14 @@ class SuggestionPersonalizationAndAddWordTest {
         listOf('/' to KeyEvent.KEYCODE_SLASH, '(' to KeyEvent.KEYCODE_9, '"' to KeyEvent.KEYCODE_APOSTROPHE,
             '[' to KeyEvent.KEYCODE_LEFT_BRACKET).forEach { (char, keyCode) ->
             typeWord(controller, "ich")
-            controller.onBoundaryKey(keyCode, null, textBeforeCursor("ich"), char)
+            assertTrue(controller.onBoundaryKey(keyCode, null, boundaryEditor(), char).committed)
             assertTrue("after $char", controller.currentSuggestions().isEmpty())
         }
         listOf('.' to KeyEvent.KEYCODE_PERIOD, '!' to KeyEvent.KEYCODE_1, '?' to KeyEvent.KEYCODE_SLASH,
             '\n' to KeyEvent.KEYCODE_ENTER).forEach { (char, keyCode) ->
             typeWord(controller, "ich")
-            controller.onBoundaryKey(keyCode, null, textBeforeCursor("ich"), char)
-            assertEquals("after $char", listOf("hello", "ich", "help"), controller.currentSuggestions().map { it.candidate })
+            assertTrue(controller.onBoundaryKey(keyCode, null, boundaryEditor(), char).committed)
+            assertEquals("after $char", listOf("hello", "ich", "help"), waitForSuggestionCandidates("hello", "ich", "help").map { it.candidate })
         }
     }
 
@@ -263,7 +314,7 @@ class SuggestionPersonalizationAndAddWordTest {
         typeWord(controller, "ich")
         pressSpace(controller)
         controller.flushNextWordLearningForTests()
-        assertEquals(listOf("dann"), snapshots.last().map { it.candidate })
+        assertEquals(listOf("dann"), waitForSuggestionCandidates("dann").map { it.candidate })
         assertTrue(snapshots.last().none { it.kind == SuggestionKind.STARTER_WORD })
     }
 
@@ -301,7 +352,7 @@ class SuggestionPersonalizationAndAddWordTest {
 
         // Explicit markUsed and auto-replace must not record usage while OFF.
         controller.markUsed("hello")
-        val input = RecordingInputConnection(context, "helo")
+        val input = ReplacementEditor(context, "helo")
         val replaced = controller.onBoundaryKey(KeyEvent.KEYCODE_SPACE, null, input)
         assertTrue(replaced.replaced)
         assertEquals("help ", input.text)
@@ -352,13 +403,13 @@ class SuggestionPersonalizationAndAddWordTest {
         personalizationEnabled = true
         controller.onContextReset()
         controller.readInitialContext(emptyInputConnection())
-        val restoredSentenceStarts = snapshots.last()
+        val restoredSentenceStarts = waitForFirstPrediction("ich", "Hallo")
         assertTrue(restoredSentenceStarts.any { it.candidate == "Hallo" && it.kind == SuggestionKind.NEXT_WORD })
         assertTrue(restoredSentenceStarts.any { it.candidate == "ich" && it.kind == SuggestionKind.NEXT_WORD })
 
         typeWord(controller, "ich")
         pressSpace(controller)
-        assertEquals("bin", snapshots.last().first().candidate)
+        assertEquals("bin", waitForFirstPrediction("bin").first().candidate)
         assertEquals(SuggestionKind.NEXT_WORD, snapshots.last().first().kind)
         assertTrue(fakeRepository.isKnownWord("mycustomword"))
     }
@@ -600,7 +651,7 @@ class SuggestionPersonalizationAndAddWordTest {
             )
             val tracker = CurrentWordTracker(onWordChanged = {}, onWordReset = {})
             tracker.setWord(input)
-            val connection = RecordingInputConnection(context, input)
+            val connection = ReplacementEditor(context, input)
             return controller.handleBoundary(
                 keyCode = KeyEvent.KEYCODE_SPACE,
                 event = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SPACE),
@@ -991,7 +1042,7 @@ class SuggestionPersonalizationAndAddWordTest {
 
         val personalizationEnabled = AtomicBoolean(true)
         val armedForDismissFill = AtomicBoolean(false)
-        val mainPausedInsideTopCommon = CountDownLatch(1)
+        val workerPausedInsideTopCommon = CountDownLatch(1)
         val backgroundInvalidationCompleted = CountDownLatch(1)
         val workerFailure = AtomicReference<Throwable?>(null)
         val listenerEventsAfterBarrier = CopyOnWriteArrayList<List<SuggestionResult>>()
@@ -1003,7 +1054,7 @@ class SuggestionPersonalizationAndAddWordTest {
             arrayOf(DictionaryRepository::class.java)
         ) { _, method, args ->
             if (method.name == "topCommonEntries" && armedForDismissFill.compareAndSet(true, false)) {
-                mainPausedInsideTopCommon.countDown()
+                workerPausedInsideTopCommon.countDown()
                 assertTrue(
                     "Background OFF barrier must complete outside dictionary lookup",
                     backgroundInvalidationCompleted.await(3, TimeUnit.SECONDS)
@@ -1060,7 +1111,7 @@ class SuggestionPersonalizationAndAddWordTest {
 
         val restoreThread = Thread({
             try {
-                assertTrue(mainPausedInsideTopCommon.await(3, TimeUnit.SECONDS))
+                assertTrue(workerPausedInsideTopCommon.await(3, TimeUnit.SECONDS))
                 personalizationEnabled.set(false)
                 SettingsManager.setSuggestionsPersonalizationEnabled(context, false)
                 controller.invalidatePersonalizedSuggestionsImmediately()
@@ -1180,7 +1231,9 @@ class SuggestionPersonalizationAndAddWordTest {
         )
         controller.dismissSuggestion("help", hardDeleteUserWord = false)
         assertEquals("hellhound", controller.currentSuggestions().first().candidate)
-        assertTrue(controller.currentSuggestions().any { it.kind == SuggestionKind.STARTER_WORD })
+        val filled = waitForSuggestionCandidates("hellhound", "held", "hello")
+        assertEquals(listOf("hellhound", "held", "hello"), filled.map { it.candidate })
+        assertEquals(SuggestionKind.STARTER_WORD, filled.last().kind)
     }
 
     @Test
@@ -1202,7 +1255,7 @@ class SuggestionPersonalizationAndAddWordTest {
         showAddWordButton = false
         controller.onContextReset()
         controller.readInitialContext(emptyInputConnection())
-        assertEquals("Hallo", snapshots.last().first().candidate)
+        assertEquals("Hallo", waitForFirstPrediction("Hallo").first().candidate)
 
         typeWord(controller, "qwxyz")
         assertNull(controller.pendingAddWord())
@@ -1261,11 +1314,285 @@ class SuggestionPersonalizationAndAddWordTest {
             nextWordPredictorOverride = NextWordPredictor(store)
         ).also { controllers.add(it) }
 
-        val passwordInput = RecordingInputConnection(context, "topsecret")
+        val passwordInput = ReplacementEditor(context, "topsecret")
         restrictedController.onBoundaryKey(KeyEvent.KEYCODE_SPACE, null, passwordInput)
         restrictedController.flushNextWordLearningForTests()
 
         assertTrue(store.predict("de-DE", "__sentence_start__", limit = 5).isEmpty())
+    }
+
+    @Test
+    fun pendingAddWordStaysUpdatedDuringCursorMoveDebounceGap() {
+        val controller = newController()
+        val input = ReplacementEditor(context, "ausd")
+
+        typeWord(controller, "ausd")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+        assertEquals("ausd", controller.pendingAddWord())
+
+        // Simulate hardware-keyboard Alt-mode keystroke: editor commits "h" and fires onUpdateSelection
+        // without immediate word-tracker update, so onCursorMoved (120 ms debounced) runs before
+        // clearPendingAddWordIfCursorOutside.
+        input.commitText("h", 1)
+        controller.onCursorMoved(input)
+        controller.clearPendingAddWordIfCursorOutside(input)
+
+        // Intermediate state before the 120 ms debounce expires must carry the new word, not null or the old word.
+        assertEquals("ausdh", controller.pendingAddWord())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60))
+        assertEquals("ausdh", controller.pendingAddWord())
+
+        // A second rapid keystroke inside the debounce window keeps updating immediately.
+        input.commitText("f", 1)
+        controller.onCursorMoved(input)
+        controller.clearPendingAddWordIfCursorOutside(input)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60))
+        assertEquals("ausdhf", controller.pendingAddWord())
+
+        // End state after debounce settles.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+        assertEquals("ausdhf", controller.pendingAddWord())
+
+        // Moving outside any word still clears immediately.
+        input.commitText(" ", 1)
+        controller.onCursorMoved(input)
+        controller.clearPendingAddWordIfCursorOutside(input)
+        assertNull(controller.pendingAddWord())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60))
+        assertNull(controller.pendingAddWord())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+        assertNull(controller.pendingAddWord())
+
+        // Changing to a known dictionary word clears immediately instead of offering "+" for it.
+        val knownInput = ReplacementEditor(context, "hello")
+        typeWord(controller, "helx")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+        assertEquals("helx", controller.pendingAddWord())
+        controller.onCursorMoved(knownInput)
+        controller.clearPendingAddWordIfCursorOutside(knownInput)
+        assertNull(controller.pendingAddWord())
+    }
+
+    @Test
+    fun pendingAddWordIsNotRevertedByInFlightSuggestionLookupAfterCursorMoves() {
+        val lookupForAusdhCompleted = CountDownLatch(1)
+        val instrumentedRepo = object : DictionaryRepository by fakeRepository {
+            override fun symSpellLookup(
+                term: String,
+                maxSuggestions: Int,
+                usePersonalization: Boolean
+            ): List<SymSpell.SuggestItem> {
+                val result = fakeRepository.symSpellLookup(term, maxSuggestions, usePersonalization)
+                if (term == "ausdh") {
+                    lookupForAusdhCompleted.countDown()
+                }
+                return result
+            }
+        }
+        val controller = SuggestionController(
+            context = context,
+            assets = context.assets,
+            settingsProvider = {
+                SuggestionSettings(
+                    suggestionsEnabled = true,
+                    personalizationEnabled = true,
+                    showAddWordButton = true,
+                    maxSuggestions = 3
+                )
+            },
+            onSuggestionsUpdated = { snapshots.add(it) },
+            currentLocale = Locale.GERMANY,
+            dictionaryRepositoryFactory = { _, _, _, _, _ -> instrumentedRepo },
+            nextWordPredictorOverride = NextWordPredictor(store)
+        ).also { controllers.add(it) }
+
+        val input = ReplacementEditor(context, "ausd")
+        typeWord(controller, "ausd")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+        assertEquals("ausd", controller.pendingAddWord())
+
+        // Trigger debounced cursor lookup for "ausdh" and wait until its background coroutine posts to Main.
+        input.commitText("h", 1)
+        controller.onCursorMoved(input)
+        controller.clearPendingAddWordIfCursorOutside(input)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(120))
+        assertTrue(
+            "Expected background lookup for ausdh to finish",
+            lookupForAusdhCompleted.await(3, TimeUnit.SECONDS)
+        )
+        Thread.sleep(30)
+
+        // Before Main drains the posted "ausdh" publish, the next character arrives in the editor.
+        input.commitText("f", 1)
+        controller.onCursorMoved(input)
+        controller.clearPendingAddWordIfCursorOutside(input)
+        assertEquals("ausdhf", controller.pendingAddWord())
+
+        // Draining the queued post must not overwrite "ausdhf" back to stale "ausdh".
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60))
+        assertEquals("ausdhf", controller.pendingAddWord())
+
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+        assertEquals("ausdhf", controller.pendingAddWord())
+    }
+
+    @Test
+    fun hardwareAltLongPressTypingKeepsAddWordSuggestionRowVisibleAcrossDebounceWindow() {
+        DeviceSpecific.clearTestOverrides()
+        SettingsManager.setExperimentalSuggestionsEnabled(context, true)
+        SettingsManager.setSuggestionsEnabled(context, true)
+        SettingsManager.setSuggestionsAddWordButtonEnabled(context, true)
+        SettingsManager.setLongPressModifier(context, "alt")
+        SettingsManager.setSoftwareKeyboardMode(context, SettingsManager.SoftwareKeyboardMode.FORCE_HARDWARE)
+        SettingsManager.setSlimModeActive(context, false)
+
+        val service = Robolectric.buildService(PhysicalKeyboardInputMethodService::class.java).create().get()
+        try {
+            val connection = ReplacementEditor(context, "ausd")
+            val editorInfo = EditorInfo().apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_NORMAL
+                packageName = "rocks.pkb.plektra.test"
+            }
+            setServiceField(service, "mInputConnection", connection)
+            setServiceField(service, "mStartedInputConnection", connection)
+            setServiceField(service, "mInputEditorInfo", editorInfo)
+            setServiceField(service, "isInputViewActive", true)
+            setServiceField(service, "inputContextState", InputContextState.fromEditorInfo(editorInfo))
+            service.window.window!!.attributes = service.window.window!!.attributes.apply { token = Binder() }
+
+            val serviceSuggestionController = getServiceField<SuggestionController>(service, "suggestionController")
+            getField<Job?>(serviceSuggestionController, "currentLoadJob")?.cancel()
+            setField(serviceSuggestionController, "dictionaryRepository", fakeRepository)
+            setField(
+                serviceSuggestionController,
+                "suggestionEngine",
+                SuggestionEngine(fakeRepository, locale = Locale.GERMANY)
+            )
+
+            // Create and attach the input view (stable hardware bar backend) and mark the window as shown,
+            // since headless Robolectric has no WindowManager to report isInputViewActuallyRendered().
+            service.setInputView(service.onCreateInputView())
+            service.onStartInput(editorInfo, false)
+            service.onStartInputView(editorInfo, false)
+            setServiceField(service, "isInputViewActive", true)
+            setServiceField(service, "inputContextState", InputContextState.fromEditorInfo(editorInfo))
+            val visibilityController = getServiceField<KeyboardVisibilityController>(service, "keyboardVisibilityController")
+            setField(visibilityController, "windowShown", true)
+            setField(visibilityController, "isInputViewShown", { true })
+            setField(
+                visibilityController,
+                "renderedSurface",
+                { KeyboardVisibilityController.RenderedSurface.FULL_INPUT_VIEW }
+            )
+
+            val candidatesBarController = getServiceField<CandidatesBarController>(service, "candidatesBarController")
+            val inputStatusBar = getField<StatusBarController>(candidatesBarController, "inputStatusBar")
+            val fullSuggestionsBar = getField<FullSuggestionsBar>(inputStatusBar, "fullSuggestionsBar")
+
+            // Prime the bar with unknown word "ausd" settled as the "+" tile.
+            serviceSuggestionController.readInitialContext(connection)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+            assertAddWordTileVisible(fullSuggestionsBar, "ausd", "prime")
+
+            // Confirm the key takes the Alt long-press path (default hardware-keyboard mode).
+            val altManager = getServiceField<AlternateCharacterManager>(service, "alternateCharacterManager")
+            assertTrue(
+                "Expected KEYCODE_H to have an Alt mapping",
+                altManager.hasAltMapping(KeyEvent.KEYCODE_H)
+            )
+            assertTrue(
+                "Expected KEYCODE_F to have an Alt mapping",
+                altManager.hasAltMapping(KeyEvent.KEYCODE_F)
+            )
+
+            fun typeAltMappedKeyAndVerifyNoGap(keyCode: Int, expectedWord: String) {
+                val oldCursor = connection.text.length
+                val down = KeyEvent(1000L, 1000L, KeyEvent.ACTION_DOWN, keyCode, 0, 0)
+                val up = KeyEvent(1000L, 1020L, KeyEvent.ACTION_UP, keyCode, 0, 0)
+                assertTrue(service.onKeyDown(keyCode, down))
+                assertTrue(service.onKeyUp(keyCode, up))
+                assertEquals(expectedWord, connection.text)
+
+                val newCursor = connection.text.length
+                service.onUpdateSelection(oldCursor, oldCursor, newCursor, newCursor, -1, -1)
+
+                // Check at 60 ms (inside 120 ms debounce, after 50 ms status-bar update), 130 ms, and 200 ms.
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(60))
+                assertAddWordTileVisible(fullSuggestionsBar, expectedWord, "t=60ms")
+
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(70))
+                assertAddWordTileVisible(fullSuggestionsBar, expectedWord, "t=130ms")
+
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(70))
+                assertAddWordTileVisible(fullSuggestionsBar, expectedWord, "t=200ms")
+            }
+
+            typeAltMappedKeyAndVerifyNoGap(KeyEvent.KEYCODE_H, "ausdh")
+            typeAltMappedKeyAndVerifyNoGap(KeyEvent.KEYCODE_F, "ausdhf")
+        } finally {
+            service.onDestroy()
+            DeviceSpecific.clearTestOverrides()
+        }
+    }
+
+    private fun assertAddWordTileVisible(
+        bar: FullSuggestionsBar,
+        expectedWord: String,
+        phase: String
+    ) {
+        val frame = getField<FrameLayout>(bar, "frameContainer")
+        val container = getField<LinearLayout>(bar, "container")
+        assertEquals(
+            "Suggestions row frame must stay visible for '$expectedWord' ($phase)",
+            View.VISIBLE,
+            frame.visibility
+        )
+        assertEquals(
+            "Suggestions tile container must stay visible for '$expectedWord' ($phase)",
+            View.VISIBLE,
+            container.visibility
+        )
+        assertTrue(
+            "Expected at least 1 suggestion tile for '$expectedWord' ($phase), got ${container.childCount}",
+            container.childCount >= 1
+        )
+        val firstTile = container.getChildAt(0) as TextView
+        assertEquals("Unexpected tile text ($phase)", expectedWord, firstTile.text.toString())
+    }
+
+    private fun setServiceField(target: Any, name: String, value: Any?) {
+        var cls: Class<*>? = target.javaClass
+        while (cls != null) {
+            try {
+                cls.getDeclaredField(name).apply { isAccessible = true }.set(target, value)
+                return
+            } catch (_: NoSuchFieldException) {
+                cls = cls.superclass
+            }
+        }
+        error("Field $name not found on ${target.javaClass.name}")
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> getServiceField(target: Any, name: String): T {
+        var cls: Class<*>? = target.javaClass
+        while (cls != null) {
+            try {
+                return cls.getDeclaredField(name).apply { isAccessible = true }.get(target) as T
+            } catch (_: NoSuchFieldException) {
+                cls = cls.superclass
+            }
+        }
+        error("Field $name not found on ${target.javaClass.name}")
+    }
+
+    private fun setField(target: Any, name: String, value: Any?) {
+        target.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(target, value)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> getField(target: Any, name: String): T {
+        return target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target) as T
     }
 
     private fun newController(
@@ -1295,14 +1622,23 @@ class SuggestionPersonalizationAndAddWordTest {
         ).also { controllers.add(it) }
     }
 
+    private var typedWord = ""
+
+    private fun boundaryEditor(): ReplacementEditor {
+        val editor = ReplacementEditor(context, typedWord)
+        typedWord = ""
+        return editor
+    }
+
     private fun typeWord(controller: SuggestionController, word: String) {
+        typedWord = word
         word.forEach { ch ->
             controller.onCharacterCommitted(ch.toString(), null)
         }
     }
 
     private fun pressSpace(controller: SuggestionController) {
-        controller.onBoundaryKey(KeyEvent.KEYCODE_SPACE, null, null)
+        assertTrue(controller.onBoundaryKey(KeyEvent.KEYCODE_SPACE, null, boundaryEditor()).committed)
     }
 
     private fun pressPeriod(controller: SuggestionController) {
@@ -1310,7 +1646,18 @@ class SuggestionPersonalizationAndAddWordTest {
             .getEvents(charArrayOf('.'))
             ?.firstOrNull { it.action == KeyEvent.ACTION_DOWN }
             ?: KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PERIOD)
-        controller.onBoundaryKey(KeyEvent.KEYCODE_PERIOD, event, null)
+        assertTrue(controller.onBoundaryKey(KeyEvent.KEYCODE_PERIOD, event, boundaryEditor()).committed)
+    }
+
+    private fun waitForFirstPrediction(vararg words: String): List<SuggestionResult> {
+        repeat(50) {
+            shadowOf(Looper.getMainLooper()).idle()
+            snapshots.lastOrNull()?.let { latest ->
+                if (latest.firstOrNull()?.candidate in words) return latest
+            }
+            Thread.sleep(10)
+        }
+        return snapshots.last()
     }
 
     private fun waitForSuggestionCandidates(vararg candidates: String): List<SuggestionResult> {
@@ -1363,27 +1710,5 @@ class SuggestionPersonalizationAndAddWordTest {
             markedUsedWords.add(word)
             delegate.markUsed(word)
         }
-    }
-
-    private class RecordingInputConnection(
-        context: Context,
-        initialText: String
-    ) : BaseInputConnection(View(context), true) {
-        private val buffer = StringBuilder(initialText)
-        val text: String get() = buffer.toString()
-
-        override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence = buffer.takeLast(n)
-        override fun getTextAfterCursor(n: Int, flags: Int): CharSequence = ""
-        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-            val start = (buffer.length - beforeLength).coerceAtLeast(0)
-            buffer.delete(start, buffer.length)
-            return true
-        }
-        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-            buffer.append(text ?: "")
-            return true
-        }
-        override fun beginBatchEdit(): Boolean = true
-        override fun endBatchEdit(): Boolean = true
     }
 }

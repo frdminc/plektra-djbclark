@@ -1,8 +1,11 @@
 package rocks.pkb.plektra.inputmethod
 
+import android.content.Context
 import android.os.Build
 import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.InputMethodSubtype
 import rocks.pkb.plektra.DeviceIdentitySnapshot
 
 object DeviceSpecific {
@@ -70,10 +73,19 @@ object DeviceSpecific {
         val family: KeyboardFamily,
         val model: KeyboardModel,
         val physicalLayoutName: String,
-        val needsEventRemapping: Boolean
+        val needsEventRemapping: Boolean,
+        val isEInkDisplay: Boolean = false
     )
 
+    private const val EINK_VENDOR_ONYX = "onyx"
+
     private var testBuildFingerprintOverride: BuildFingerprint? = null
+    @Volatile
+    private var cachedRuntimeDeviceProfile: DeviceProfile? = null
+    @Volatile
+    private var cachedTestDeviceProfile: DeviceProfile? = null
+    @Volatile
+    internal var profileResolutionCountForTests: Int = 0
 
     // Unihertz scan codes (Titan2)
     private const val SCANCODE_TITAN2_CTRL: Int = 251
@@ -345,13 +357,16 @@ object DeviceSpecific {
     }
 
     private fun resolveDeviceProfile(): DeviceProfile {
+        profileResolutionCountForTests++
         val fp = buildFingerprint()
+        val eInkDisplay = isEInkDevice(manufacturer = fp.manufacturer, brand = fp.brand)
         if (isQ25(fp)) {
             return DeviceProfile(
                 family = KeyboardFamily.BLACKBERRY,
                 model = KeyboardModel.Q25,
                 physicalLayoutName = "Q25",
-                needsEventRemapping = true
+                needsEventRemapping = true,
+                isEInkDisplay = eInkDisplay
             )
         }
         if (isKey2(fp)) {
@@ -359,7 +374,8 @@ object DeviceSpecific {
                 family = KeyboardFamily.BLACKBERRY,
                 model = KeyboardModel.KEY2,
                 physicalLayoutName = "key2",
-                needsEventRemapping = false
+                needsEventRemapping = false,
+                isEInkDisplay = eInkDisplay
             )
         }
         if (isTitan2EliteQwerty(fp)) {
@@ -367,7 +383,8 @@ object DeviceSpecific {
                 family = KeyboardFamily.UNIHERTZ,
                 model = KeyboardModel.TITAN_2_ELITE_QWERTY,
                 physicalLayoutName = "titan2elite_qwerty",
-                needsEventRemapping = false
+                needsEventRemapping = false,
+                isEInkDisplay = eInkDisplay
             )
         }
         if (isTitanFamily(fp)) {
@@ -379,7 +396,8 @@ object DeviceSpecific {
                     KeyboardModel.TITAN_ORIGINAL -> "titan"
                     else -> "titan2"
                 },
-                needsEventRemapping = false
+                needsEventRemapping = false,
+                isEInkDisplay = eInkDisplay
             )
         }
         if (isMinimalPhone(fp)) {
@@ -387,14 +405,16 @@ object DeviceSpecific {
                 family = KeyboardFamily.MINIMAL,
                 model = KeyboardModel.MINIMAL_PHONE,
                 physicalLayoutName = "mp01",
-                needsEventRemapping = false
+                needsEventRemapping = false,
+                isEInkDisplay = eInkDisplay
             )
         }
         return DeviceProfile(
             family = KeyboardFamily.UNKNOWN,
             model = KeyboardModel.UNKNOWN,
             physicalLayoutName = "unknown",
-            needsEventRemapping = false
+            needsEventRemapping = false,
+            isEInkDisplay = eInkDisplay
         )
     }
 
@@ -412,7 +432,12 @@ object DeviceSpecific {
         )
     }
 
-    private fun currentDeviceProfile(): DeviceProfile = resolveDeviceProfile()
+    private fun currentDeviceProfile(): DeviceProfile {
+        if (testBuildFingerprintOverride != null) {
+            return cachedTestDeviceProfile ?: resolveDeviceProfile().also { cachedTestDeviceProfile = it }
+        }
+        return cachedRuntimeDeviceProfile ?: resolveDeviceProfile().also { cachedRuntimeDeviceProfile = it }
+    }
 
     private fun keyboardModelForProfile(profileId: String?): KeyboardModel {
         return when (normalizePhysicalProfileOverride(profileId)) {
@@ -442,10 +467,7 @@ object DeviceSpecific {
         event: KeyEvent?,
         physicalProfileOverride: String? = null
     ): ResolvedInputProfile {
-        val identity = event
-            ?.takeIf { it.deviceId >= 0 }
-            ?.let { InputDevice.getDevice(it.deviceId) }
-            ?.let(::keyboardInputIdentity)
+        val identity = inputDevice(event)?.let(::keyboardInputIdentity)
         return resolveInputProfile(identity, physicalProfileOverride)
     }
 
@@ -455,6 +477,33 @@ object DeviceSpecific {
     ): ResolvedInputProfile {
         return resolveInputProfile(keyboardInputIdentity(device), physicalProfileOverride)
     }
+
+    // InputManager replaces the device object when its capabilities change. Avoid a binder
+    // query per keystroke while keeping compact phone keyboards on their existing profiles.
+    private val standardKeyboards = java.util.WeakHashMap<InputDevice, Boolean>()
+
+    internal fun inputDevice(event: KeyEvent?): InputDevice? =
+        event?.takeIf { it.deviceId >= 0 }?.let { InputDevice.getDevice(it.deviceId) }
+
+    internal fun isStandardExternalKeyboard(
+        event: KeyEvent?,
+        override: String?,
+        device: InputDevice? = inputDevice(event)
+    ): Boolean {
+        if (event == null || event.deviceId < 0 || !event.isFromSource(InputDevice.SOURCE_KEYBOARD) ||
+            normalizePhysicalProfileOverride(override) != null
+        ) return false
+        return device != null && isStandardExternalKeyboard(device)
+    }
+
+    internal fun isStandardExternalKeyboard(device: InputDevice): Boolean =
+        standardKeyboards.getOrPut(device) {
+            device.isExternal && !device.isVirtual &&
+                device.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC &&
+                !isClicksPowerKeyboard(device) &&
+                device.hasKeys(KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_TAB,
+                    KeyEvent.KEYCODE_LEFT_BRACKET, KeyEvent.KEYCODE_RIGHT_BRACKET).all { it }
+        }
 
     fun isClicksPowerKeyboard(device: InputDevice): Boolean {
         return isClicksPowerKeyboard(keyboardInputIdentity(device))
@@ -514,16 +563,53 @@ object DeviceSpecific {
         return profiles.distinctBy { it.kind to it.profileId }
     }
 
-    fun hasConnectedHardwareKeyboard(): Boolean {
+    // Mode, caption and insets must agree within one render. Checking whether
+    // a Bluetooth keyboard is enabled crosses Binder. Never carry the result
+    // into the next render, even when a device-change notification is missing.
+    private class KeyboardSnapshot(val context: Context, source: InputDevice?) {
+        val subtype by lazy(LazyThreadSafetyMode.NONE) { readSubtype(context) }
+        val connected by lazy(LazyThreadSafetyMode.NONE) { detectConnectedHardwareKeyboard(source) }
+        val rounded by lazy(LazyThreadSafetyMode.NONE) { DisplayCorners.hasRoundedDisplay(context) }
+    }
+
+    private val renderKeyboard = ThreadLocal<KeyboardSnapshot>()
+
+    internal fun <T> withKeyboardSnapshot(context: Context, source: InputDevice? = null, render: () -> T): T {
+        if (renderKeyboard.get() != null) return render()
+        renderKeyboard.set(KeyboardSnapshot(context, source))
+        return try {
+            render()
+        } finally {
+            renderKeyboard.remove()
+        }
+    }
+
+    private fun readSubtype(context: Context): InputMethodSubtype? =
+        (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)?.currentInputMethodSubtype
+
+    internal fun renderSubtype(context: Context): InputMethodSubtype? {
+        val snapshot = renderKeyboard.get()
+        return if (snapshot != null && snapshot.context === context) snapshot.subtype else readSubtype(context)
+    }
+
+    internal fun hasRoundedKeyboardDisplay(context: Context): Boolean =
+        renderKeyboard.get()?.takeIf { it.context === context }?.rounded ?: DisplayCorners.hasRoundedDisplay(context)
+
+    /** A built-in keyboard, or an enabled alphabetic hardware keyboard that is connected. */
+    fun hasConnectedHardwareKeyboard(): Boolean =
+        renderKeyboard.get()?.connected ?: detectConnectedHardwareKeyboard()
+
+    private fun detectConnectedHardwareKeyboard(source: InputDevice? = null): Boolean {
         if (hasBuiltInHardwareKeyboard()) {
             return true
         }
         return InputDevice.getDeviceIds().any { deviceId ->
-            val device = InputDevice.getDevice(deviceId) ?: return@any false
+            val device = source?.takeIf { it.id == deviceId } ?: InputDevice.getDevice(deviceId) ?: return@any false
             val identity = keyboardInputIdentity(device)
             !identity.isVirtual &&
+                identity.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC &&
                 isKeyboardLike(identity) &&
-                identity.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+                device.isEnabled // Binder call, only for actual keyboard candidates
         }
     }
 
@@ -586,10 +672,12 @@ object DeviceSpecific {
             display = display.lowercase(),
             fingerprint = fingerprint
         )
+        cachedTestDeviceProfile = null
     }
 
     internal fun clearTestOverrides() {
         testBuildFingerprintOverride = null
+        cachedTestDeviceProfile = null
         lastQ25MetaState = 0
         hardwareKeyRemapper.reset()
     }
@@ -651,7 +739,7 @@ object DeviceSpecific {
 
     fun detectedDeviceIdentity(): DeviceIdentitySnapshot {
         val fingerprint = buildFingerprint()
-        val model = resolveDeviceProfile().model
+        val model = currentDeviceProfile().model
         val fallbackName = listOf(fingerprint.brand, fingerprint.model)
             .filter(String::isNotBlank)
             .joinToString(" ")
@@ -708,6 +796,12 @@ object DeviceSpecific {
     fun physicalKeyboardName(): String {
         return currentDeviceProfile().physicalLayoutName
     }
+
+    fun isEInkDevice(): Boolean = currentDeviceProfile().isEInkDisplay
+
+    fun isEInkDevice(manufacturer: String?, brand: String?): Boolean =
+        manufacturer?.trim().equals(EINK_VENDOR_ONYX, ignoreCase = true) ||
+            brand?.trim().equals(EINK_VENDOR_ONYX, ignoreCase = true)
 
     fun isTitan2Device(): Boolean {
         return when (currentDeviceProfile().model) {

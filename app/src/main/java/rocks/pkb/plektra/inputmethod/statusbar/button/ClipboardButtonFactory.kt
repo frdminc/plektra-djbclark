@@ -15,6 +15,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.view.ViewCompat
 import rocks.pkb.plektra.R
+import rocks.pkb.plektra.inputmethod.KeyboardMotionPolicy
 import rocks.pkb.plektra.inputmethod.statusbar.ButtonCreationResult
 import rocks.pkb.plektra.inputmethod.statusbar.ButtonState
 import rocks.pkb.plektra.inputmethod.statusbar.StatusBarCallbacks
@@ -111,7 +112,7 @@ class ClipboardButtonFactory : StatusBarButtonFactory {
             background = null
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            rocks.pkb.plektra.ui.theme.PlektraFonts.apply(this, rocks.pkb.plektra.ui.theme.PlektraFonts.Weight.BOLD)
             gravity = Gravity.CENTER
             setPadding(padding, padding, padding, padding)
             minWidth = 0
@@ -146,6 +147,12 @@ class ClipboardButtonFactory : StatusBarButtonFactory {
         // Cancel any existing animation
         val existingAnimator = button.getTag(R.id.tag_animator) as? ValueAnimator
         existingAnimator?.cancel()
+        button.setTag(R.id.tag_animator, null)
+        if (!KeyboardMotionPolicy.decorativeRedrawsEnabled(button.context)) {
+            overlay.alpha = 0f
+            overlay.visibility = View.GONE
+            return
+        }
         
         overlay.visibility = View.VISIBLE
         val animator = ValueAnimator.ofFloat(0f, 0.4f, 0f).apply {

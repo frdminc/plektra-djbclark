@@ -39,6 +39,9 @@ internal fun VirtualKeyboardBehaviorSettingsScreen(
     var nearestKeyTouchEnabled by remember {
         mutableStateOf(SettingsManager.getSoftwareKeyboardNearestKeyTouchEnabled(context))
     }
+    var keyCorrectionEnabled by remember {
+        mutableStateOf(SettingsManager.getSoftwareKeyboardKeyCorrectionEnabled(context))
+    }
     var longPressLayerPopupEnabled by remember {
         mutableStateOf(SettingsManager.getSoftwareKeyboardLongPressLayerPopupEnabled(context))
     }
@@ -124,7 +127,7 @@ internal fun VirtualKeyboardBehaviorSettingsScreen(
                         .clickable { showCtrlShortcutDisplay = true },
                     headlineContent = { Text(stringResource(R.string.software_ctrl_shortcut_display_title)) },
                     supportingContent = { Text(ctrlDisplayLabel(ctrlShortcutDisplay)) },
-                    leadingContent = { Icon(Icons.Filled.Keyboard, null, tint = MaterialTheme.colorScheme.primary) },
+                    leadingContent = { Icon(Icons.Filled.Keyboard, null, tint = SettingsColors.icon()) },
                     trailingContent = { Icon(Icons.Default.ArrowDropDown, null) }
                 )
                 DropdownMenu(
@@ -176,7 +179,7 @@ internal fun VirtualKeyboardBehaviorSettingsScreen(
                     Icon(
                         imageVector = Icons.Filled.Keyboard,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = SettingsColors.icon(),
                         modifier = Modifier.size(24.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -311,6 +314,23 @@ internal fun VirtualKeyboardBehaviorSettingsScreen(
                     SettingsManager.setSoftwareKeyboardNearestKeyTouchEnabled(context, enabled)
                 }
             )
+
+            ModifierTapLatchRow(
+                title = stringResource(R.string.software_keyboard_key_correction_title),
+                linkId = "on_screen.key_correction",
+                description = stringResource(R.string.software_keyboard_key_correction_description),
+                checked = keyCorrectionEnabled,
+                onCheckedChange = { enabled ->
+                    keyCorrectionEnabled = enabled
+                    SettingsManager.setSoftwareKeyboardKeyCorrectionEnabled(context, enabled)
+                }
+            )
+            androidx.compose.material3.TextButton(
+                onClick = {
+                    context.startActivity(android.content.Intent(context, rocks.pkb.plektra.training.KeyCorrectionActivity::class.java))
+                },
+                modifier = Modifier.padding(horizontal = 8.dp)
+            ) { Text(stringResource(R.string.key_correction_open_calibration)) }
 
             ModifierTapLatchRow(
                 title = stringResource(R.string.software_keyboard_long_press_layer_popup_title),
@@ -469,7 +489,7 @@ private fun ModifierTapLatchRow(
                 Icon(
                     imageVector = Icons.Filled.Keyboard,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = SettingsColors.icon(),
                     modifier = Modifier.size(24.dp)
                 )
             }

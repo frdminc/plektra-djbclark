@@ -1,10 +1,8 @@
 package rocks.pkb.plektra
 
 import android.content.Context
-import android.content.res.Configuration
 import android.content.SharedPreferences
 import android.net.Uri
-import android.provider.OpenableColumns
 import android.util.Log
 import android.view.KeyEvent
 import android.view.inputmethod.InputMethodManager
@@ -15,6 +13,7 @@ import rocks.pkb.plektra.commands.CommandSourceId
 import rocks.pkb.plektra.commands.CommandSurface
 import rocks.pkb.plektra.commands.PlektraCommandSource
 import rocks.pkb.plektra.core.Punctuation
+import rocks.pkb.plektra.core.writeSettingsFileAtomically
 import rocks.pkb.plektra.data.layout.BundledLayoutAssets
 import rocks.pkb.plektra.data.layout.LayoutFileStore
 import rocks.pkb.plektra.inputmethod.DeviceSpecific
@@ -26,20 +25,37 @@ import rocks.pkb.plektra.inputmethod.ui.KeyboardThemeColors
 import rocks.pkb.plektra.inputmethod.expansion.ExpansionActivationPolicy
 import rocks.pkb.plektra.inputmethod.expansion.ExpansionPresentation
 import rocks.pkb.plektra.inputmethod.expansion.TextExpansionEngine
+import rocks.pkb.plektra.settings.KeyboardThemeSettingsStore
+import rocks.pkb.plektra.settings.PlektraSettingsCatalog
+import rocks.pkb.plektra.settings.SettingsEngine
+import rocks.pkb.plektra.settings.SharedPreferencesBacking
+import rocks.pkb.plektra.settings.TypingSoundSettingsStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
-import java.io.InputStream
-import java.io.OutputStream
 import java.util.UUID
-import java.util.zip.ZipInputStream
 
 /**
  * Manages the app settings.
  * Centralizes access to SharedPreferences for Plektra settings.
  */
 object SettingsManager {
+    private val settingsRegistry = PlektraSettingsCatalog.createRegistry()
+
+    @Volatile
+    private var cachedEngineEntry: Pair<SharedPreferences, SettingsEngine>? = null
+
+    fun settingsEngine(context: Context): SettingsEngine {
+        val prefs = getPreferences(context)
+        val cached = cachedEngineEntry
+        if (cached != null && cached.first === prefs) {
+            return cached.second
+        }
+        val engine = SettingsEngine(settingsRegistry, SharedPreferencesBacking(prefs))
+        cachedEngineEntry = prefs to engine
+        return engine
+    }
+
     private const val TAG = "SettingsManager"
     private const val PREFS_NAME = "plektra_prefs"
     
@@ -86,6 +102,11 @@ object SettingsManager {
     const val KEY_SUGGESTIONS_PERSONALIZATION_ENABLED = "suggestions_personalization_enabled"
     const val KEY_SUGGESTION_STARTER_WORDS_ENABLED = "suggestion_starter_words_enabled"
     const val KEY_SUGGESTIONS_ADD_WORD_BUTTON_ENABLED = "suggestions_add_word_button_enabled"
+    const val KEY_SUGGESTIONS_AUTO_LEARN_THRESHOLD = "suggestions_auto_learn_threshold"
+    const val KEY_SUGGESTIONS_COMPOUND_ENABLED = "suggestions_compound_enabled"
+    const val KEY_SUGGESTIONS_COMPOUND_AUTOCORRECT_ENABLED = "suggestions_compound_autocorrect_enabled"
+    const val KEY_SUGGESTIONS_NEURAL_LM_RERANK_ENABLED = "suggestions_neural_lm_rerank_enabled"
+    const val KEY_SUGGESTIONS_MULTI_WORD_SLOT2_ENABLED = "suggestions_multi_word_slot2_enabled"
     private const val KEY_SNIPPETS_ENABLED = "snippets_enabled"
     private const val KEY_SNIPPETS_PREFIX = "snippets_prefix"
     private const val KEY_SNIPPETS = "snippets_v1"
@@ -117,14 +138,14 @@ object SettingsManager {
     private const val KEY_ALT_SHIFT_DEFAULT_INITIALIZED = "alt_shift_default_initialized"
     private const val KEY_TITAN2_ELITE_ROUNDED_CORNERS_ENFORCED_V1 =
         "titan2_elite_rounded_corners_enforced_v1"
-    private const val KEY_COMPACT_SOFTWARE_KEY_HEIGHT_MIGRATED_V1 = "compact_software_key_height_migrated_v1"
+    internal const val KEY_COMPACT_SOFTWARE_KEY_HEIGHT_MIGRATED_V1 = "compact_software_key_height_migrated_v1"
     private const val KEY_ALT_ENTER_LAYOUT_SWITCH = "alt_enter_layout_switch" // Enable Alt+Enter shortcut for layout cycling
+    internal const val KEY_MAC_SHORTCUTS = "external_mac_shortcuts"
     private const val KEY_CTRL_SPACE_LAYOUT_SWITCH = "ctrl_space_layout_switch" // Enable Ctrl+Space shortcut for layout cycling
     private const val KEY_PHYSICAL_KEYBOARD_PROFILE_OVERRIDE = "physical_keyboard_profile_override" // auto | key2 | Q25 | titan | titan2 | titan2elite_qwerty | mp01 | clicks_razr | clicks_pixel | clicks_power
     private const val KEY_PHYSICAL_KEYBOARD_CURRENCY_SYMBOL = "physical_keyboard_currency_symbol" // Currency symbol for dedicated hardware keys
     private const val KEY_CLICKS_CLOSE_INPUT_ON_DISCONNECT = "clicks_close_input_on_disconnect"
     private const val KEY_CLICKS_SHOW_KEYBOARD_ONLY_WITH_TEXT_FOCUS = "clicks_show_keyboard_only_with_text_focus"
-    private const val KEY_CLICKS_BLUETOOTH_PERMISSION_EXPLAINED = "clicks_bluetooth_permission_explained"
     private const val KEY_CLICKS_CHARGING_AUTOMATION = "clicks_charging_automation"
     private const val KEY_CLICKS_CHARGING_START_PERCENT = "clicks_charging_start_percent"
     private const val KEY_CLICKS_CHARGING_STOP_PERCENT = "clicks_charging_stop_percent"
@@ -161,6 +182,8 @@ object SettingsManager {
     private const val KEY_CTRL_TAP_LATCHES = "ctrl_tap_latches"
     private const val KEY_ALT_LATCH_STAYS_ON_SPACE = "alt_latch_stays_on_space"
     private const val KEY_CTRL_LATCH_STAYS_ON_SPACE = "ctrl_latch_stays_on_space"
+    private const val KEY_SMART_ALT_OFF_AFTER_OPENING = "smart_alt_off_after_opening"
+    private const val KEY_SMART_CTRL_OFF_AFTER_SHORTCUT = "smart_ctrl_off_after_shortcut"
     private const val KEY_EMOJI_PICKER_EXPANDED_HEIGHT = "emoji_picker_expanded_height"
     private const val KEY_EMOJI_PICKER_STAYS_OPEN = "emoji_picker_stays_open" // Full emoji picker stays open after an emoji
     private const val KEY_DISMISSED_RELEASES = "dismissed_releases" // Set of release tag_names that were dismissed
@@ -189,7 +212,7 @@ object SettingsManager {
     private const val KEY_BACKSPACE_AT_START_DELETE = "backspace_at_start_delete" // Backspace at line start performs forward delete
     private const val KEY_KEY_REMAP_PREFIX = "key_remap_" // + KeyRemapOption.id; boolean, default off
     private const val KEY_SLIM_MODE_OVERRIDE = "slim_mode_override" // slim | full_status_bar
-    private const val KEY_SLIM_MODE_ACTIVE = "slim_mode_active" // Current effective state
+    internal const val KEY_SLIM_MODE_ACTIVE = "slim_mode_active" // Current effective state
     private const val KEY_SOFTWARE_KEYBOARD_MODE = "software_keyboard_mode" // auto | force_hardware | force_virtual
     const val KEY_SOFTWARE_KEYBOARD_MODE_RUNTIME_OVERRIDE = "software_keyboard_mode_runtime_override"
     private const val KEY_SOFTWARE_KEYBOARD_LAYOUT_STYLE = "software_keyboard_layout_style" // compact | extended_iso | full_ansi | full_iso
@@ -199,6 +222,14 @@ object SettingsManager {
     const val KEY_HARDWARE_KEYPAD_AUTO_OPEN = "hardware_keypad_auto_open"
     private const val KEY_FIELD_SCOPED_VIRTUAL_PREVIOUS_OVERRIDE = "field_scoped_virtual_previous_override"
     private const val KEY_SOFTWARE_KEYBOARD_NEAREST_KEY_TOUCH_ENABLED = "software_keyboard_nearest_key_touch_enabled"
+    private const val KEY_SOFTWARE_KEYBOARD_KEY_CORRECTION_ENABLED = "software_keyboard_key_correction_enabled"
+    private const val KEY_SOFTWARE_KEYBOARD_KEY_CORRECTION_PROFILES = "software_keyboard_key_correction_profiles"
+    private const val KEY_TYPING_TRAINING_REMINDER_ENABLED = "typing_training_reminder_enabled"
+    private const val KEY_TYPING_TRAINING_REMINDER_LAST_AT = "typing_training_reminder_last_at"
+    private const val KEY_TYPING_TRAINING_WHATS_NEW_SHOWN = "typing_training_whats_new_shown"
+    private const val KEY_UPDATE_REMINDER_INTERVAL = "update_reminder_interval"
+    private const val KEY_UPDATE_REMINDER_LAST_TAG = "update_reminder_last_tag"
+    private const val KEY_UPDATE_REMINDER_LAST_AT = "update_reminder_last_at"
     private const val KEY_SOFTWARE_KEYBOARD_LEFT_MODIFIER_KEY = "software_keyboard_left_modifier_key"
     private const val KEY_SOFTWARE_KEYBOARD_RIGHT_MODIFIER_KEY = "software_keyboard_right_modifier_key"
     private const val KEY_SOFTWARE_KEYBOARD_LONG_PRESS_LAYER_POPUP_ENABLED = "software_keyboard_long_press_layer_popup_enabled"
@@ -208,6 +239,12 @@ object SettingsManager {
     const val KEY_TITAN2_ELITE_TOP_CORNER_MULTIPLIER = "titan2_elite_top_corner_multiplier"
     const val KEY_TITAN2_ELITE_ROUNDED_CORNER_INSETS = "titan2_elite_rounded_corner_insets"
     const val KEY_TITAN2_ELITE_FILL_BOTTOM_CORNERS = "titan2_elite_fill_bottom_corners"
+    /** Lift the contour bar onto a navigation strip Android reserves below the keyboard. */
+    const val KEY_CONTOUR_PLAIN_WITH_NAVIGATION_BAR = "contour_plain_with_navigation_bar"
+    /** The keyboard bar's style: "arc" (default) or "contour". */
+    const val KEY_KEYBOARD_BAR_SHELL = "keyboard_bar_shell"
+    /** Light guide spacing of the contour bar: "compact" (default) or "roomy". */
+    const val KEY_CONTOUR_LIGHT_GUIDE_SPACING = "contour_light_guide_spacing"
     private const val KEY_ACCESSIBILITY_LIVE_ANNOUNCEMENTS_ENABLED = "accessibility_live_announcements_enabled" // Whether status bar accessibility live announcements are enabled
     private const val KEY_ACCESSIBILITY_READ_SECOND_ROW_ENABLED = "accessibility_read_second_row_enabled" // Whether TalkBack should read quick settings/variations row
     private const val KEY_ACCESSIBILITY_SUGGESTIONS_ANNOUNCEMENT_DELAY_MS = "accessibility_suggestions_announcement_delay_ms" // Delay before suggestions become accessible again while typing
@@ -224,30 +261,33 @@ object SettingsManager {
     const val KEY_APP_THEME_MODE = "app_theme_mode"
     const val KEY_APP_DARK_SURFACE_STYLE = "app_dark_surface_style"
     const val KEY_APP_DYNAMIC_COLOR = "app_dynamic_color"
+    const val KEY_APP_SMOKE_PALETTE = "app_smoke_palette"
+    const val KEY_APP_URBANIST_FONT = "app_urbanist_font"
     const val KEY_APP_SETTINGS_FULLSCREEN = "app_settings_fullscreen"
     const val KEY_APP_SETTINGS_STYLE = "app_settings_style"
+    const val KEY_E_INK_MODE = "e_ink_mode"
     private const val KEY_APP_ENTER_BEHAVIOR_ENABLED = "app_enter_behavior_enabled"
     private const val KEY_APP_ENTER_BEHAVIOR_PRESET = "app_enter_behavior_preset"
     private const val KEY_APP_ENTER_BEHAVIOR_OVERRIDES = "app_enter_behavior_overrides"
     const val KEY_KEYBOARD_THEME_HARDWARE = "keyboard_theme_hardware"
     const val KEY_KEYBOARD_THEME_SOFTWARE = "keyboard_theme_software"
-    private const val KEY_KEYBOARD_THEME_ASSIGNMENT_MODE_HARDWARE = "keyboard_theme_assignment_mode_hardware"
-    private const val KEY_KEYBOARD_THEME_ASSIGNMENT_MODE_SOFTWARE = "keyboard_theme_assignment_mode_software"
-    private const val KEY_KEYBOARD_THEME_LIGHT_HARDWARE = "keyboard_theme_light_hardware"
-    private const val KEY_KEYBOARD_THEME_LIGHT_SOFTWARE = "keyboard_theme_light_software"
-    private const val KEY_KEYBOARD_THEME_DARK_HARDWARE = "keyboard_theme_dark_hardware"
-    private const val KEY_KEYBOARD_THEME_DARK_SOFTWARE = "keyboard_theme_dark_software"
-    private const val KEY_KEYBOARD_THEME_LAYOUT_OVERRIDES_HARDWARE = "keyboard_theme_layout_overrides_hardware"
-    private const val KEY_KEYBOARD_THEME_LAYOUT_OVERRIDES_SOFTWARE = "keyboard_theme_layout_overrides_software"
+    internal const val KEY_KEYBOARD_THEME_ASSIGNMENT_MODE_HARDWARE = "keyboard_theme_assignment_mode_hardware"
+    internal const val KEY_KEYBOARD_THEME_ASSIGNMENT_MODE_SOFTWARE = "keyboard_theme_assignment_mode_software"
+    internal const val KEY_KEYBOARD_THEME_LIGHT_HARDWARE = "keyboard_theme_light_hardware"
+    internal const val KEY_KEYBOARD_THEME_LIGHT_SOFTWARE = "keyboard_theme_light_software"
+    internal const val KEY_KEYBOARD_THEME_DARK_HARDWARE = "keyboard_theme_dark_hardware"
+    internal const val KEY_KEYBOARD_THEME_DARK_SOFTWARE = "keyboard_theme_dark_software"
+    internal const val KEY_KEYBOARD_THEME_LAYOUT_OVERRIDES_HARDWARE = "keyboard_theme_layout_overrides_hardware"
+    internal const val KEY_KEYBOARD_THEME_LAYOUT_OVERRIDES_SOFTWARE = "keyboard_theme_layout_overrides_software"
     const val KEYBOARD_THEME_ASSIGNMENT_MODE_FIXED = "fixed"
     const val KEYBOARD_THEME_ASSIGNMENT_MODE_FOLLOW_SYSTEM = "follow_system"
     const val KEYBOARD_THEME_PREVIEW_VIEWPORT_SCALE_MIN = 1f
     const val KEYBOARD_THEME_PREVIEW_VIEWPORT_SCALE_MAX = 1.8f
     const val KEYBOARD_THEME_POPUP_STYLE_FLOATING = "floating"
     const val KEYBOARD_THEME_POPUP_STYLE_CLASSIC = "classic"
-    private const val KEY_KEYBOARD_THEME_SAVED_THEMES = "keyboard_theme_saved_themes"
-    private const val KEY_KEYBOARD_THEME_DRAFTS = "keyboard_theme_drafts"
-    private const val KEY_KEYBOARD_THEME_PREVIEW_VIEWPORT_SCALE = "keyboard_theme_preview_viewport_scale"
+    internal const val KEY_KEYBOARD_THEME_SAVED_THEMES = "keyboard_theme_saved_themes"
+    internal const val KEY_KEYBOARD_THEME_DRAFTS = "keyboard_theme_drafts"
+    internal const val KEY_KEYBOARD_THEME_PREVIEW_VIEWPORT_SCALE = "keyboard_theme_preview_viewport_scale"
     
     // Status bar button slot configuration keys
     private const val KEY_STATUS_BAR_SLOT_LEFT = "status_bar_slot_left"
@@ -262,6 +302,7 @@ object SettingsManager {
     private const val KEY_DYNAMIC_VARIATION_BAR_RESIZE_TO_CONTENT = "dynamic_variation_bar_resize_to_content"
     private const val KEY_SHARED_ROW_VARIATIONS_FIRST = "shared_row_variations_first"
     const val KEY_MODIFIER_INDICATOR_MODE = "modifier_indicator_mode"
+    private const val KEY_BOTTOM_INDICATOR_EXPLICIT = "modifier_indicator_bottom_explicit"
     
     // Public constants for button IDs
     const val STATUS_BAR_BUTTON_NONE = "none"
@@ -334,8 +375,8 @@ object SettingsManager {
     const val TYPING_SOUND_OUTPUT_MEDIA = "media"
     const val TYPING_SOUND_OUTPUT_SYSTEM = "system"
     const val TYPING_SOUND_OUTPUT_NOTIFICATION = "notification"
-    private const val DEFAULT_TYPING_SOUND_MODE = TYPING_SOUND_MODE_OFF
-    private const val DEFAULT_TYPING_SOUND_OUTPUT_MODE = TYPING_SOUND_OUTPUT_MEDIA
+    internal const val DEFAULT_TYPING_SOUND_MODE = TYPING_SOUND_MODE_OFF
+    internal const val DEFAULT_TYPING_SOUND_OUTPUT_MODE = TYPING_SOUND_OUTPUT_MEDIA
     private const val DEFAULT_TAP_HAPTIC_USE_SYSTEM = true
     private const val DEFAULT_TAP_HAPTIC_DURATION_MS = 25L
     private const val MIN_TAP_HAPTIC_DURATION_MS = 5L
@@ -440,6 +481,9 @@ object SettingsManager {
     private const val DEFAULT_USE_EDIT_TYPE_RANKING = false
     private const val DEFAULT_SUGGESTIONS_PERSONALIZATION_ENABLED = true
     private const val DEFAULT_SUGGESTIONS_ADD_WORD_BUTTON_ENABLED = true
+    /** Off, after three or after five confirmed uses; anything else stored reads as the default. */
+    val SUGGESTIONS_AUTO_LEARN_THRESHOLDS = listOf(0, 3, 5)
+    const val DEFAULT_SUGGESTIONS_AUTO_LEARN_THRESHOLD = 3
     private const val DEFAULT_IME_OVERLAY_DEBUG_LOGGING = false
     private const val DEFAULT_CLIPBOARD_HISTORY_ENABLED = true
     private const val DEFAULT_CLIPBOARD_RETENTION_TIME = 0L // Keep normal entries until deleted
@@ -542,7 +586,8 @@ object SettingsManager {
         val keyPopupTailEnabled: Boolean = true,
         val keyPreviewAfterLongPress: Boolean = false,
         val keyAlternatesPopupEnabled: Boolean = true,
-        val textures: Map<String, KeyboardThemeTexture> = emptyMap()
+        val textures: Map<String, KeyboardThemeTexture> = emptyMap(),
+        val ledGlow: Boolean = false
     ) {
         fun toKeyboardThemeColors(): KeyboardThemeColors =
             textures.renderable().let { shown ->
@@ -565,7 +610,8 @@ object SettingsManager {
                     chromeCornerRadiusRatio = chromeCornerRadiusRatio,
                     suggestionsHeightScale = suggestionsHeightScale,
                     variationsHeightScale = variationsHeightScale,
-                    textures = shown
+                    textures = shown,
+                    ledGlow = ledGlow
                 )
             }
     }
@@ -656,15 +702,50 @@ object SettingsManager {
                 prefs.getString(KEY_APP_DARK_SURFACE_STYLE, null)
             ),
             dynamicColor = prefs.getBoolean(KEY_APP_DYNAMIC_COLOR, true),
-            settingsFullscreen = prefs.getBoolean(KEY_APP_SETTINGS_FULLSCREEN, false),
+            smokePalette = prefs.getBoolean(KEY_APP_SMOKE_PALETTE, false),
+            urbanistFont = isUrbanistFontEnabled(context),
+            settingsFullscreen = prefs.getBoolean(KEY_APP_SETTINGS_FULLSCREEN, DeviceSpecific.isTitan2EliteDevice()),
             settingsStyle = rocks.pkb.plektra.ui.theme.AppSettingsStyle.fromStorage(
                 prefs.getString(KEY_APP_SETTINGS_STYLE, null)
-            )
+            ),
+            eInkMode = getEInkMode(context)
         )
+    }
+
+    fun getEInkMode(context: Context): rocks.pkb.plektra.settings.EInkMode =
+        rocks.pkb.plektra.settings.EInkMode.fromStorage(
+            settingsEngine(context).get(PlektraSettingsCatalog.eInkMode)
+        )
+
+    fun setEInkMode(context: Context, mode: rocks.pkb.plektra.settings.EInkMode) {
+        settingsEngine(context).set(PlektraSettingsCatalog.eInkMode, mode.storageValue)
+    }
+
+    fun resolveEInkModeActive(
+        mode: rocks.pkb.plektra.settings.EInkMode,
+        isEInkDeviceDetected: Boolean
+    ): Boolean = mode.isActive(isEInkDeviceDetected)
+
+    fun isEInkModeActive(
+        context: Context,
+        isEInkDeviceDetected: Boolean = DeviceSpecific.isEInkDevice()
+    ): Boolean = resolveEInkModeActive(getEInkMode(context), isEInkDeviceDetected)
+
+    fun isUrbanistFontEnabled(context: Context): Boolean =
+        getPreferences(context).getBoolean(KEY_APP_URBANIST_FONT, false)
+
+    fun setUrbanistFontEnabled(context: Context, enabled: Boolean) {
+        getPreferences(context).edit().putBoolean(KEY_APP_URBANIST_FONT, enabled).apply()
     }
 
     fun setSettingsFullscreenEnabled(context: Context, enabled: Boolean) {
         getPreferences(context).edit().putBoolean(KEY_APP_SETTINGS_FULLSCREEN, enabled).apply()
+    }
+
+    fun setAppSmokePaletteEnabled(context: Context, enabled: Boolean) {
+        getPreferences(context).edit()
+            .putBoolean(KEY_APP_SMOKE_PALETTE, enabled)
+            .apply()
     }
 
     fun setAppAppearancePreferences(
@@ -675,7 +756,10 @@ object SettingsManager {
             .putString(KEY_APP_THEME_MODE, preferences.themeMode.storageValue)
             .putString(KEY_APP_DARK_SURFACE_STYLE, preferences.darkSurfaceStyle.storageValue)
             .putBoolean(KEY_APP_DYNAMIC_COLOR, preferences.dynamicColor)
+            .putBoolean(KEY_APP_SMOKE_PALETTE, preferences.smokePalette)
+            .putBoolean(KEY_APP_URBANIST_FONT, preferences.urbanistFont)
             .putString(KEY_APP_SETTINGS_STYLE, preferences.settingsStyle.storageValue)
+            .putString(KEY_E_INK_MODE, preferences.eInkMode.storageValue)
             .apply()
     }
 
@@ -868,6 +952,70 @@ object SettingsManager {
             .apply()
     }
 
+    /** Weekly reminder to practise and share typing-training sessions; nightly builds only. */
+    fun getTypingTrainingReminderEnabled(context: Context): Boolean =
+        getPreferences(context).getBoolean(KEY_TYPING_TRAINING_REMINDER_ENABLED, true)
+
+    fun setTypingTrainingReminderEnabled(context: Context, enabled: Boolean) {
+        getPreferences(context).edit().putBoolean(KEY_TYPING_TRAINING_REMINDER_ENABLED, enabled).apply()
+    }
+
+    fun getTypingTrainingReminderLastAt(context: Context): Long =
+        getPreferences(context).getLong(KEY_TYPING_TRAINING_REMINDER_LAST_AT, 0L)
+
+    fun setTypingTrainingReminderLastAt(context: Context, atMs: Long) {
+        getPreferences(context).edit().putLong(KEY_TYPING_TRAINING_REMINDER_LAST_AT, atMs).apply()
+    }
+
+    /** Whether a What's new page already invited to typing training; the card appears once. */
+    fun getTypingTrainingWhatsNewShown(context: Context): Boolean =
+        getPreferences(context).getBoolean(KEY_TYPING_TRAINING_WHATS_NEW_SHOWN, false)
+
+    fun setTypingTrainingWhatsNewShown(context: Context) {
+        getPreferences(context).edit().putBoolean(KEY_TYPING_TRAINING_WHATS_NEW_SHOWN, true).apply()
+    }
+
+    fun getSoftwareKeyboardKeyCorrectionEnabled(context: Context): Boolean =
+        getPreferences(context).getBoolean(KEY_SOFTWARE_KEYBOARD_KEY_CORRECTION_ENABLED, false)
+
+    fun setSoftwareKeyboardKeyCorrectionEnabled(context: Context, enabled: Boolean) {
+        getPreferences(context).edit()
+            .putBoolean(KEY_SOFTWARE_KEYBOARD_KEY_CORRECTION_ENABLED, enabled)
+            .apply()
+    }
+
+    /** Calibrated touch models per device posture and layout, as JSON (see KeyCorrectionProfile). */
+    fun getSoftwareKeyboardKeyCorrectionProfiles(context: Context): String? =
+        getPreferences(context).getString(KEY_SOFTWARE_KEYBOARD_KEY_CORRECTION_PROFILES, null)
+
+    fun setSoftwareKeyboardKeyCorrectionProfiles(context: Context, json: String) {
+        getPreferences(context).edit()
+            .putString(KEY_SOFTWARE_KEYBOARD_KEY_CORRECTION_PROFILES, json)
+            .apply()
+    }
+
+    fun getUpdateReminderInterval(context: Context): rocks.pkb.plektra.update.UpdateReminderInterval =
+        rocks.pkb.plektra.update.UpdateReminderInterval.fromPersistedValue(
+            getPreferences(context).getString(KEY_UPDATE_REMINDER_INTERVAL, null)
+        ) ?: rocks.pkb.plektra.update.UpdateReminderInterval.defaultFor(BuildConfig.RELEASE_CHANNEL)
+
+    fun setUpdateReminderInterval(context: Context, interval: rocks.pkb.plektra.update.UpdateReminderInterval) {
+        getPreferences(context).edit().putString(KEY_UPDATE_REMINDER_INTERVAL, interval.persistedValue).apply()
+    }
+
+    /** Release tag and time of the last update notification, for the reminder interval. */
+    fun getUpdateReminderLastNotified(context: Context): Pair<String?, Long> {
+        val prefs = getPreferences(context)
+        return prefs.getString(KEY_UPDATE_REMINDER_LAST_TAG, null) to prefs.getLong(KEY_UPDATE_REMINDER_LAST_AT, 0L)
+    }
+
+    fun setUpdateReminderLastNotified(context: Context, releaseTag: String, atMs: Long) {
+        getPreferences(context).edit()
+            .putString(KEY_UPDATE_REMINDER_LAST_TAG, releaseTag)
+            .putLong(KEY_UPDATE_REMINDER_LAST_AT, atMs)
+            .apply()
+    }
+
     fun getSoftwareKeyboardLongPressLayerPopupEnabled(context: Context): Boolean =
         getPreferences(context).getBoolean(
             KEY_SOFTWARE_KEYBOARD_LONG_PRESS_LAYER_POPUP_ENABLED,
@@ -928,700 +1076,60 @@ object SettingsManager {
             ?: defaultValue
     }
 
-    fun defaultKeyboardTheme(): KeyboardThemeSettings =
-        KeyboardThemeSettings(
-            background = 0xFFF2F2F2.toInt(),
-            divider = 0xFFB8B8B8.toInt(),
-            normalKey = 0xFFFAFAFA.toInt(),
-            specialKey = 0xFFDDDDDD.toInt(),
-            textAndIcons = 0xFF111111.toInt(),
-            ledInactive = 0xFFB0B0B0.toInt(),
-            ledActive = 0xFF555555.toInt(),
-            ledLocked = 0xFF111111.toInt(),
-            accent = 0xFF3F8C96.toInt(),
-            cursorSwipe = 0xFF3F8C96.toInt(),
-            keyPopup = 0xFFDDDDDD.toInt(),
-            keyPopupSelected = 0xFF3F8C96.toInt(),
-            suggestion = 0xFFFAFAFA.toInt(),
-            statusBarButton = 0xFFDDDDDD.toInt()
-        )
+    fun defaultKeyboardTheme(): KeyboardThemeSettings = KeyboardThemeSettingsStore.defaultKeyboardTheme()
 
-    private fun defaultKeyboardTheme(target: KeyboardThemeTarget): KeyboardThemeSettings =
-        when (target) {
-            KeyboardThemeTarget.HARDWARE -> defaultKeyboardTheme()
-            KeyboardThemeTarget.SOFTWARE -> defaultKeyboardTheme().copy(
-                keyCornerRadiusRatio = SOFTWARE_THEME_DEFAULT_KEY_CORNER_RADIUS,
-                chromeCornerRadiusRatio = SOFTWARE_THEME_DEFAULT_CHROME_CORNER_RADIUS,
-                keyHeightScale = SOFTWARE_THEME_DEFAULT_KEY_HEIGHT,
-                numberRowHeightScale = SOFTWARE_THEME_DEFAULT_NUMBER_ROW_HEIGHT,
-                rowGapScale = SOFTWARE_THEME_DEFAULT_ROW_GAP,
-                ortholinear = true,
-                showLeds = false,
-                suggestionsHeightScale = SOFTWARE_THEME_DEFAULT_SUGGESTIONS_HEIGHT,
-                variationsHeightScale = SOFTWARE_THEME_DEFAULT_VARIATIONS_HEIGHT
-            )
-        }
+    fun keyboardThemeKeyForTarget(target: KeyboardThemeTarget): String = KeyboardThemeSettingsStore.keyboardThemeKeyForTarget(target)
 
-    private fun defaultSystemKeyboardTheme(target: KeyboardThemeTarget, dark: Boolean): KeyboardThemeSettings {
-        val base = if (dark) {
-            KeyboardThemeSettings(
-                background = 0xFF000000.toInt(),
-                divider = 0xFF2C3136.toInt(),
-                normalKey = 0xFF15191D.toInt(),
-                specialKey = 0xFF2B3138.toInt(),
-                textAndIcons = 0xFFEFEFEF.toInt(),
-                ledInactive = 0xFF303030.toInt(),
-                ledActive = 0xFF6496FF.toInt(),
-                ledLocked = 0xFFF76300.toInt(),
-                accent = 0xFF6496FF.toInt(),
-                cursorSwipe = 0xFF6496FF.toInt(),
-                keyPopup = 0xFF2B3138.toInt(),
-                keyPopupSelected = 0xFF6496FF.toInt(),
-                suggestion = 0xFF15191D.toInt(),
-                statusBarButton = 0xFF2B3138.toInt(),
-                keyCornerRadiusRatio = 0.10f,
-                chromeCornerRadiusRatio = 0.10f
-            )
-        } else {
-            KeyboardThemeSettings(
-                background = 0xFFF8FAFC.toInt(),
-                divider = 0xFFC7CDD4.toInt(),
-                normalKey = 0xFFFFFFFF.toInt(),
-                specialKey = 0xFFE0E6EE.toInt(),
-                textAndIcons = 0xFF171A1F.toInt(),
-                ledInactive = 0xFFD1D5DB.toInt(),
-                ledActive = 0xFF276EF1.toInt(),
-                ledLocked = 0xFFD65A00.toInt(),
-                accent = 0xFF276EF1.toInt(),
-                cursorSwipe = 0xFF276EF1.toInt(),
-                keyPopup = 0xFFE0E6EE.toInt(),
-                keyPopupSelected = 0xFF276EF1.toInt(),
-                suggestion = 0xFFFFFFFF.toInt(),
-                statusBarButton = 0xFFE0E6EE.toInt(),
-                keyCornerRadiusRatio = 0.10f,
-                chromeCornerRadiusRatio = 0.10f
-            )
-        }
-        return when (target) {
-            KeyboardThemeTarget.HARDWARE -> base
-            KeyboardThemeTarget.SOFTWARE -> base.copy(
-                keyCornerRadiusRatio = SOFTWARE_THEME_DEFAULT_KEY_CORNER_RADIUS,
-                chromeCornerRadiusRatio = SOFTWARE_THEME_DEFAULT_CHROME_CORNER_RADIUS,
-                keyHeightScale = SOFTWARE_THEME_DEFAULT_KEY_HEIGHT,
-                numberRowHeightScale = SOFTWARE_THEME_DEFAULT_NUMBER_ROW_HEIGHT,
-                rowGapScale = SOFTWARE_THEME_DEFAULT_ROW_GAP,
-                ortholinear = true,
-                showLeds = false,
-                suggestionsHeightScale = SOFTWARE_THEME_DEFAULT_SUGGESTIONS_HEIGHT,
-                variationsHeightScale = SOFTWARE_THEME_DEFAULT_VARIATIONS_HEIGHT
-            )
-        }
-    }
+    fun isKeyboardThemePreferenceKey(key: String?): Boolean = KeyboardThemeSettingsStore.isKeyboardThemePreferenceKey(key)
 
-    fun keyboardThemeKeyForTarget(target: KeyboardThemeTarget): String =
-        when (target) {
-            KeyboardThemeTarget.HARDWARE -> KEY_KEYBOARD_THEME_HARDWARE
-            KeyboardThemeTarget.SOFTWARE -> KEY_KEYBOARD_THEME_SOFTWARE
-        }
+    fun isModifierIndicatorPreferenceKey(key: String?): Boolean =
+        key == KEY_MODIFIER_INDICATOR_MODE || key == KEY_BOTTOM_INDICATOR_EXPLICIT
 
-    private fun keyboardThemeAssignmentModeKeyForTarget(target: KeyboardThemeTarget): String =
-        when (target) {
-            KeyboardThemeTarget.HARDWARE -> KEY_KEYBOARD_THEME_ASSIGNMENT_MODE_HARDWARE
-            KeyboardThemeTarget.SOFTWARE -> KEY_KEYBOARD_THEME_ASSIGNMENT_MODE_SOFTWARE
-        }
+    fun getKeyboardThemePreviewViewportScale(context: Context): Float = KeyboardThemeSettingsStore.getKeyboardThemePreviewViewportScale(context)
 
-    private fun keyboardThemeLightKeyForTarget(target: KeyboardThemeTarget): String =
-        when (target) {
-            KeyboardThemeTarget.HARDWARE -> KEY_KEYBOARD_THEME_LIGHT_HARDWARE
-            KeyboardThemeTarget.SOFTWARE -> KEY_KEYBOARD_THEME_LIGHT_SOFTWARE
-        }
+    fun setKeyboardThemePreviewViewportScale(context: Context, scale: Float) = KeyboardThemeSettingsStore.setKeyboardThemePreviewViewportScale(context, scale)
 
-    private fun keyboardThemeDarkKeyForTarget(target: KeyboardThemeTarget): String =
-        when (target) {
-            KeyboardThemeTarget.HARDWARE -> KEY_KEYBOARD_THEME_DARK_HARDWARE
-            KeyboardThemeTarget.SOFTWARE -> KEY_KEYBOARD_THEME_DARK_SOFTWARE
-        }
+    fun getKeyboardTheme(context: Context, target: KeyboardThemeTarget): KeyboardThemeSettings = KeyboardThemeSettingsStore.getKeyboardTheme(context, target)
 
-    private fun keyboardThemeLayoutOverridesKeyForTarget(target: KeyboardThemeTarget): String =
-        when (target) {
-            KeyboardThemeTarget.HARDWARE -> KEY_KEYBOARD_THEME_LAYOUT_OVERRIDES_HARDWARE
-            KeyboardThemeTarget.SOFTWARE -> KEY_KEYBOARD_THEME_LAYOUT_OVERRIDES_SOFTWARE
-        }
+    fun getKeyboardThemeAssignmentMode(context: Context, target: KeyboardThemeTarget): String = KeyboardThemeSettingsStore.getKeyboardThemeAssignmentMode(context, target)
 
-    fun isKeyboardThemePreferenceKey(key: String?): Boolean {
-        return key == KEY_KEYBOARD_THEME_HARDWARE || key == KEY_KEYBOARD_THEME_SOFTWARE
-    }
+    fun setKeyboardThemeAssignmentMode(context: Context, target: KeyboardThemeTarget, mode: String) = KeyboardThemeSettingsStore.setKeyboardThemeAssignmentMode(context, target, mode)
 
-    fun isModifierIndicatorPreferenceKey(key: String?): Boolean {
-        return key == KEY_MODIFIER_INDICATOR_MODE
-    }
+    fun getKeyboardThemeSystemSlot(context: Context, target: KeyboardThemeTarget, dark: Boolean): KeyboardThemeSettings = KeyboardThemeSettingsStore.getKeyboardThemeSystemSlot(context, target, dark)
 
-    fun getKeyboardThemePreviewViewportScale(context: Context): Float =
-        getPreferences(context)
-            .getFloat(KEY_KEYBOARD_THEME_PREVIEW_VIEWPORT_SCALE, KEYBOARD_THEME_PREVIEW_VIEWPORT_SCALE_MIN)
-            .coerceIn(KEYBOARD_THEME_PREVIEW_VIEWPORT_SCALE_MIN, KEYBOARD_THEME_PREVIEW_VIEWPORT_SCALE_MAX)
+    fun setKeyboardThemeSystemSlot(context: Context, target: KeyboardThemeTarget, dark: Boolean, theme: KeyboardThemeSettings) = KeyboardThemeSettingsStore.setKeyboardThemeSystemSlot(context, target, dark, theme)
 
-    fun setKeyboardThemePreviewViewportScale(context: Context, scale: Float) {
-        getPreferences(context).edit()
-            .putFloat(
-                KEY_KEYBOARD_THEME_PREVIEW_VIEWPORT_SCALE,
-                scale.coerceIn(
-                    KEYBOARD_THEME_PREVIEW_VIEWPORT_SCALE_MIN,
-                    KEYBOARD_THEME_PREVIEW_VIEWPORT_SCALE_MAX
-                )
-            )
-            .apply()
-    }
+    fun isSystemDarkTheme(context: Context): Boolean = KeyboardThemeSettingsStore.isSystemDarkTheme(context)
 
-    fun getKeyboardTheme(context: Context, target: KeyboardThemeTarget): KeyboardThemeSettings {
-        val defaults = defaultKeyboardTheme(target)
-        val stored = getPreferences(context).getString(keyboardThemeKeyForTarget(target), null)
-            ?: return defaults
-        return try {
-            val json = JSONObject(stored)
-            KeyboardThemeSettings(
-                background = json.optInt("background", defaults.background),
-                divider = json.optInt("divider", defaults.divider),
-                normalKey = json.optInt("normal_key", defaults.normalKey),
-                specialKey = json.optInt("special_key", defaults.specialKey),
-                textAndIcons = json.optInt("text_and_icons", defaults.textAndIcons),
-                ledInactive = json.optInt("led_inactive", defaults.ledInactive),
-                ledActive = json.optInt("led_active", defaults.ledActive),
-                ledLocked = json.optInt("led_locked", defaults.ledLocked),
-                accent = json.optInt("accent", defaults.accent),
-                cursorSwipe = json.optInt("cursor_swipe", defaults.cursorSwipe),
-                keyPopup = json.optInt("key_popup", defaults.keyPopup),
-                keyPopupSelected = json.optInt("key_popup_selected", defaults.keyPopupSelected),
-                suggestion = json.optInt("suggestion", defaults.suggestion),
-                statusBarButton = json.optInt("status_bar_button", defaults.statusBarButton),
-                keyCornerRadiusRatio = json.optDouble("key_corner_radius_ratio", defaults.keyCornerRadiusRatio.toDouble()).toFloat(),
-                chromeCornerRadiusRatio = json.optDouble("chrome_corner_radius_ratio", defaults.chromeCornerRadiusRatio.toDouble()).toFloat(),
-                keyHeightScale = json.optDouble("key_height_scale", defaults.keyHeightScale.toDouble()).toFloat(),
-                numberRowHeightScale = json.optDouble("number_row_height_scale", defaults.numberRowHeightScale.toDouble()).toFloat(),
-                keyWidthScale = json.optDouble("key_width_scale", defaults.keyWidthScale.toDouble()).toFloat(),
-                rowGapScale = json.optDouble("row_gap_scale", defaults.rowGapScale.toDouble()).toFloat(),
-                distributeHorizontalSpacing = json.optBoolean("distribute_horizontal_spacing", defaults.distributeHorizontalSpacing),
-                ortholinear = json.optBoolean("ortholinear", defaults.ortholinear),
-                showLeds = json.optBoolean("show_leds", defaults.showLeds),
-                suggestionsHeightScale = json.optDouble("suggestions_height_scale", defaults.suggestionsHeightScale.toDouble()).toFloat(),
-                variationsHeightScale = json.optDouble("variations_height_scale", defaults.variationsHeightScale.toDouble()).toFloat(),
-                keyPopupStyle = normalizeKeyboardThemePopupStyle(json.optString("key_popup_style", defaults.keyPopupStyle)),
-                keyPopupAttached = json.optBoolean("key_popup_attached", defaults.keyPopupAttached),
-                keyPopupTailEnabled = json.optBoolean("key_popup_tail_enabled", defaults.keyPopupTailEnabled),
-                keyPreviewAfterLongPress = json.optBoolean("key_preview_after_long_press", defaults.keyPreviewAfterLongPress),
-                keyAlternatesPopupEnabled = json.optBoolean("key_alternates_popup_enabled", defaults.keyAlternatesPopupEnabled),
-                textures = ThemeTextureModel.decode(json.optJSONObject("textures"))
-            )
-        } catch (error: Exception) {
-            Log.e(TAG, "Fehler beim Laden des Keyboard-Themes", error)
-            defaults
-        }
-    }
+    fun getEffectiveKeyboardTheme(context: Context, target: KeyboardThemeTarget): KeyboardThemeSettings = KeyboardThemeSettingsStore.getEffectiveKeyboardTheme(context, target)
 
-    fun getKeyboardThemeAssignmentMode(context: Context, target: KeyboardThemeTarget): String {
-        val prefs = getPreferences(context)
-        val fallback = if (prefs.contains(keyboardThemeKeyForTarget(target))) {
-            KEYBOARD_THEME_ASSIGNMENT_MODE_FIXED
-        } else KEYBOARD_THEME_ASSIGNMENT_MODE_FOLLOW_SYSTEM
-        val stored = prefs.getString(
-            keyboardThemeAssignmentModeKeyForTarget(target),
-            fallback
-        )
-        return if (stored == KEYBOARD_THEME_ASSIGNMENT_MODE_FOLLOW_SYSTEM) {
-            KEYBOARD_THEME_ASSIGNMENT_MODE_FOLLOW_SYSTEM
-        } else {
-            KEYBOARD_THEME_ASSIGNMENT_MODE_FIXED
-        }
-    }
+    fun getEffectiveKeyboardTheme(context: Context, target: KeyboardThemeTarget, locale: String?, layout: String?): KeyboardThemeSettings = KeyboardThemeSettingsStore.getEffectiveKeyboardTheme(context, target, locale, layout)
 
-    fun setKeyboardThemeAssignmentMode(context: Context, target: KeyboardThemeTarget, mode: String) {
-        val normalized = if (mode == KEYBOARD_THEME_ASSIGNMENT_MODE_FOLLOW_SYSTEM) {
-            KEYBOARD_THEME_ASSIGNMENT_MODE_FOLLOW_SYSTEM
-        } else {
-            KEYBOARD_THEME_ASSIGNMENT_MODE_FIXED
-        }
-        getPreferences(context).edit()
-            .putString(keyboardThemeAssignmentModeKeyForTarget(target), normalized)
-            .apply()
-    }
+    fun getKeyboardThemeLayoutOverrides(context: Context, target: KeyboardThemeTarget): List<KeyboardThemeLayoutOverride> = KeyboardThemeSettingsStore.getKeyboardThemeLayoutOverrides(context, target)
 
-    fun getKeyboardThemeSystemSlot(
-        context: Context,
-        target: KeyboardThemeTarget,
-        dark: Boolean
-    ): KeyboardThemeSettings {
-        val defaults = defaultSystemKeyboardTheme(target, dark)
-        val key = if (dark) keyboardThemeDarkKeyForTarget(target) else keyboardThemeLightKeyForTarget(target)
-        val stored = getPreferences(context).getString(key, null) ?: return defaults
-        return try {
-            keyboardThemeFromJson(JSONObject(stored), defaults)
-        } catch (error: Exception) {
-            Log.e(TAG, "Fehler beim Laden des System-Keyboard-Themes", error)
-            defaults
-        }
-    }
+    fun setKeyboardThemeLayoutOverrides(context: Context, target: KeyboardThemeTarget, overrides: List<KeyboardThemeLayoutOverride>) = KeyboardThemeSettingsStore.setKeyboardThemeLayoutOverrides(context, target, overrides)
 
-    fun setKeyboardThemeSystemSlot(
-        context: Context,
-        target: KeyboardThemeTarget,
-        dark: Boolean,
-        theme: KeyboardThemeSettings
-    ) {
-        val key = if (dark) keyboardThemeDarkKeyForTarget(target) else keyboardThemeLightKeyForTarget(target)
-        getPreferences(context).edit()
-            .putString(key, keyboardThemeToJson(theme).toString())
-            .apply()
-    }
+    fun upsertKeyboardThemeLayoutOverride(context: Context, target: KeyboardThemeTarget, locale: String?, layout: String?, theme: KeyboardThemeSettings) = KeyboardThemeSettingsStore.upsertKeyboardThemeLayoutOverride(context, target, locale, layout, theme)
 
-    fun isSystemDarkTheme(context: Context): Boolean {
-        val nightModeFlags = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        return nightModeFlags == Configuration.UI_MODE_NIGHT_YES
-    }
+    fun removeKeyboardThemeLayoutOverride(context: Context, target: KeyboardThemeTarget, locale: String?, layout: String?) = KeyboardThemeSettingsStore.removeKeyboardThemeLayoutOverride(context, target, locale, layout)
 
-    fun getEffectiveKeyboardTheme(context: Context, target: KeyboardThemeTarget): KeyboardThemeSettings {
-        return getEffectiveKeyboardTheme(context, target, locale = null, layout = null)
-    }
+    fun setKeyboardTheme(context: Context, target: KeyboardThemeTarget, theme: KeyboardThemeSettings) = KeyboardThemeSettingsStore.setKeyboardTheme(context, target, theme)
 
-    fun getEffectiveKeyboardTheme(
-        context: Context,
-        target: KeyboardThemeTarget,
-        locale: String?,
-        layout: String?
-    ): KeyboardThemeSettings {
-        findKeyboardThemeLayoutOverride(context, target, locale, layout)?.let { return it.theme }
-        return if (getKeyboardThemeAssignmentMode(context, target) == KEYBOARD_THEME_ASSIGNMENT_MODE_FOLLOW_SYSTEM) {
-            getKeyboardThemeSystemSlot(context, target, dark = isSystemDarkTheme(context))
-        } else {
-            getKeyboardTheme(context, target)
-        }
-    }
+    fun keyboardThemeToJsonString(theme: KeyboardThemeSettings): String = KeyboardThemeSettingsStore.keyboardThemeToJsonString(theme)
 
-    fun getKeyboardThemeLayoutOverrides(
-        context: Context,
-        target: KeyboardThemeTarget
-    ): List<KeyboardThemeLayoutOverride> {
-        val stored = getPreferences(context).getString(keyboardThemeLayoutOverridesKeyForTarget(target), null)
-            ?: return emptyList()
-        return try {
-            val array = JSONArray(stored)
-            buildList {
-                for (index in 0 until array.length()) {
-                    val item = array.optJSONObject(index) ?: continue
-                    val locale = item.optString("locale", "").trim().takeIf { it.isNotBlank() }
-                    val layout = item.optString("layout", "").trim().takeIf { it.isNotBlank() }
-                    if (locale == null && layout == null) continue
-                    val themeObject = item.optJSONObject("theme") ?: continue
-                    add(
-                        KeyboardThemeLayoutOverride(
-                            locale = locale?.let(::normalizeKeyboardThemeOverrideLocale),
-                            layout = layout,
-                            theme = keyboardThemeFromJson(themeObject, defaultKeyboardTheme(target))
-                        )
-                    )
-                }
-            }
-        } catch (error: Exception) {
-            Log.e(TAG, "Fehler beim Laden der Keyboard-Theme-Overrides", error)
-            emptyList()
-        }
-    }
+    fun keyboardThemeFromJsonString(value: String): KeyboardThemeSettings? = KeyboardThemeSettingsStore.keyboardThemeFromJsonString(value)
 
-    fun setKeyboardThemeLayoutOverrides(
-        context: Context,
-        target: KeyboardThemeTarget,
-        overrides: List<KeyboardThemeLayoutOverride>
-    ) {
-        val array = JSONArray()
-        overrides
-            .mapNotNull { override ->
-                val locale = override.locale?.let(::normalizeKeyboardThemeOverrideLocale)?.takeIf { it.isNotBlank() }
-                val layout = override.layout?.trim()?.takeIf { it.isNotBlank() }
-                if (locale == null && layout == null) {
-                    null
-                } else {
-                    JSONObject().apply {
-                        if (locale != null) put("locale", locale)
-                        if (layout != null) put("layout", layout)
-                        put("theme", keyboardThemeToJson(override.theme))
-                    }
-                }
-            }
-            .forEach { array.put(it) }
+    fun getSavedKeyboardThemes(context: Context): List<NamedKeyboardTheme> = KeyboardThemeSettingsStore.getSavedKeyboardThemes(context)
 
-        getPreferences(context).edit()
-            .putString(keyboardThemeLayoutOverridesKeyForTarget(target), array.toString())
-            .apply()
-    }
+    fun saveKeyboardTheme(context: Context, name: String, theme: KeyboardThemeSettings) = KeyboardThemeSettingsStore.saveKeyboardTheme(context, name, theme)
 
-    fun upsertKeyboardThemeLayoutOverride(
-        context: Context,
-        target: KeyboardThemeTarget,
-        locale: String?,
-        layout: String?,
-        theme: KeyboardThemeSettings
-    ) {
-        val normalizedLocale = locale?.let(::normalizeKeyboardThemeOverrideLocale)?.takeIf { it.isNotBlank() }
-        val normalizedLayout = layout?.trim()?.takeIf { it.isNotBlank() }
-        if (normalizedLocale == null && normalizedLayout == null) return
-        val updated = getKeyboardThemeLayoutOverrides(context, target)
-            .filterNot { it.locale == normalizedLocale && it.layout == normalizedLayout }
-            .toMutableList()
-        updated += KeyboardThemeLayoutOverride(normalizedLocale, normalizedLayout, theme)
-        setKeyboardThemeLayoutOverrides(context, target, updated)
-    }
+    fun deleteKeyboardTheme(context: Context, name: String) = KeyboardThemeSettingsStore.deleteKeyboardTheme(context, name)
 
-    fun removeKeyboardThemeLayoutOverride(
-        context: Context,
-        target: KeyboardThemeTarget,
-        locale: String?,
-        layout: String?
-    ) {
-        val normalizedLocale = locale?.let(::normalizeKeyboardThemeOverrideLocale)?.takeIf { it.isNotBlank() }
-        val normalizedLayout = layout?.trim()?.takeIf { it.isNotBlank() }
-        val updated = getKeyboardThemeLayoutOverrides(context, target)
-            .filterNot { it.locale == normalizedLocale && it.layout == normalizedLayout }
-        setKeyboardThemeLayoutOverrides(context, target, updated)
-    }
+    fun getKeyboardThemeDrafts(context: Context): List<KeyboardThemeDraft> = KeyboardThemeSettingsStore.getKeyboardThemeDrafts(context)
 
-    private fun findKeyboardThemeLayoutOverride(
-        context: Context,
-        target: KeyboardThemeTarget,
-        locale: String?,
-        layout: String?
-    ): KeyboardThemeLayoutOverride? {
-        val normalizedLocale = locale?.let(::normalizeKeyboardThemeOverrideLocale)?.takeIf { it.isNotBlank() }
-        val normalizedLanguage = normalizedLocale?.substringBefore('-')
-        val normalizedLayout = layout?.trim()?.takeIf { it.isNotBlank() }
-        return getKeyboardThemeLayoutOverrides(context, target)
-            .mapNotNull { override ->
-                val score = keyboardThemeOverrideMatchScore(
-                    override = override,
-                    locale = normalizedLocale,
-                    language = normalizedLanguage,
-                    layout = normalizedLayout
-                )
-                score?.let { override to it }
-            }
-            .maxByOrNull { it.second }
-            ?.first
-    }
+    fun saveKeyboardThemeDraft(context: Context, draft: KeyboardThemeDraft) = KeyboardThemeSettingsStore.saveKeyboardThemeDraft(context, draft)
 
-    private fun keyboardThemeOverrideMatchScore(
-        override: KeyboardThemeLayoutOverride,
-        locale: String?,
-        language: String?,
-        layout: String?
-    ): Int? {
-        var score = 0
-        override.locale?.let { overrideLocale ->
-            val overrideLanguage = overrideLocale.substringBefore('-')
-            score += when {
-                locale != null && overrideLocale.equals(locale, ignoreCase = true) -> 16
-                language != null && overrideLanguage.equals(language, ignoreCase = true) -> 8
-                else -> return null
-            }
-        }
-        override.layout?.let { overrideLayout ->
-            if (layout == null || !overrideLayout.equals(layout, ignoreCase = true)) return null
-            score += 4
-        }
-        return if (score > 0) score else null
-    }
-
-    private fun normalizeKeyboardThemeOverrideLocale(locale: String): String =
-        locale.trim().replace('_', '-')
-
-    fun setKeyboardTheme(
-        context: Context,
-        target: KeyboardThemeTarget,
-        theme: KeyboardThemeSettings
-    ) {
-        val json = keyboardThemeToJson(theme)
-        getPreferences(context).edit()
-            .putString(keyboardThemeKeyForTarget(target), json.toString())
-            .putString(keyboardThemeAssignmentModeKeyForTarget(target), KEYBOARD_THEME_ASSIGNMENT_MODE_FIXED)
-            .apply()
-    }
-
-    fun keyboardThemeToJsonString(theme: KeyboardThemeSettings): String =
-        keyboardThemeToJson(theme).toString()
-
-    fun keyboardThemeFromJsonString(value: String): KeyboardThemeSettings? {
-        return try {
-            val json = JSONObject(value)
-            if (!hasSupportedKeyboardThemeSchema(json)) return null
-            keyboardThemeFromJson(json, defaultKeyboardTheme())
-        } catch (error: Exception) {
-            Log.e(TAG, "Fehler beim Importieren des Keyboard-Themes", error)
-            null
-        }
-    }
-
-    private fun hasSupportedKeyboardThemeSchema(json: JSONObject): Boolean {
-        val requiredIntegerKeys = listOf(
-            "background",
-            "divider",
-            "normal_key",
-            "special_key",
-            "text_and_icons",
-            "led_inactive",
-            "led_active",
-            "led_locked",
-            "accent",
-            "cursor_swipe",
-            "key_popup",
-            "key_popup_selected",
-            "suggestion",
-            "status_bar_button"
-        )
-        val requiredFloatKeys = listOf(
-            "key_corner_radius_ratio",
-            "chrome_corner_radius_ratio",
-            "key_height_scale",
-            "key_width_scale",
-            "row_gap_scale"
-        )
-        val optionalFloatKeys = listOf(
-            "number_row_height_scale",
-            "suggestions_height_scale",
-            "variations_height_scale"
-        )
-        val requiredBooleanKeys = listOf(
-            "distribute_horizontal_spacing",
-            "ortholinear",
-            "show_leds"
-        )
-        val optionalBooleanKeys = listOf(
-            "key_popup_attached",
-            "key_popup_tail_enabled",
-            "key_preview_after_long_press",
-            "key_alternates_popup_enabled"
-        )
-
-        if (!requiredIntegerKeys.all { key -> json.opt(key).isJsonInt() }) return false
-        if (!requiredFloatKeys.all { key -> json.opt(key).isFiniteJsonNumber() }) return false
-        if (!requiredBooleanKeys.all { key -> json.opt(key) is Boolean }) return false
-        if (!optionalFloatKeys.all { key -> !json.has(key) || json.opt(key).isFiniteJsonNumber() }) return false
-        if (!optionalBooleanKeys.all { key -> !json.has(key) || json.opt(key) is Boolean }) return false
-        return !json.has("key_popup_style") || json.opt("key_popup_style") in setOf(
-                KEYBOARD_THEME_POPUP_STYLE_FLOATING,
-                KEYBOARD_THEME_POPUP_STYLE_CLASSIC
-            )
-    }
-
-    private fun Any?.isJsonInt(): Boolean {
-        val number = this as? Number ?: return false
-        val doubleValue = number.toDouble()
-        return doubleValue.isFinite() &&
-            doubleValue % 1.0 == 0.0 &&
-            doubleValue >= Int.MIN_VALUE.toDouble() &&
-            doubleValue <= Int.MAX_VALUE.toDouble()
-    }
-
-    private fun Any?.isFiniteJsonNumber(): Boolean =
-        (this as? Number)?.toDouble()?.isFinite() == true
-
-    fun getSavedKeyboardThemes(context: Context): List<NamedKeyboardTheme> {
-        val stored = getPreferences(context).getString(KEY_KEYBOARD_THEME_SAVED_THEMES, null)
-            ?: return emptyList()
-        return try {
-            val array = JSONArray(stored)
-            buildList {
-                for (index in 0 until array.length()) {
-                    val item = array.optJSONObject(index) ?: continue
-                    val name = item.optString("name").trim()
-                    val themeObject = item.optJSONObject("theme") ?: continue
-                    if (name.isNotEmpty()) {
-                        add(NamedKeyboardTheme(name, keyboardThemeFromJson(themeObject, defaultKeyboardTheme())))
-                    }
-                }
-            }
-        } catch (error: Exception) {
-            Log.e(TAG, "Fehler beim Laden gespeicherter Keyboard-Themes", error)
-            emptyList()
-        }
-    }
-
-    fun saveKeyboardTheme(
-        context: Context,
-        name: String,
-        theme: KeyboardThemeSettings
-    ) {
-        val normalizedName = name.trim().ifEmpty { "Custom" }
-        val themes = getSavedKeyboardThemes(context)
-            .filterNot { it.name.equals(normalizedName, ignoreCase = true) } +
-            NamedKeyboardTheme(normalizedName, theme)
-        persistSavedKeyboardThemes(context, themes)
-    }
-
-    fun deleteKeyboardTheme(context: Context, name: String) {
-        val normalizedName = name.trim()
-        if (normalizedName.isEmpty()) return
-
-        val themes = getSavedKeyboardThemes(context)
-            .filterNot { it.name.equals(normalizedName, ignoreCase = true) }
-        persistSavedKeyboardThemes(context, themes)
-    }
-
-    fun getKeyboardThemeDrafts(context: Context): List<KeyboardThemeDraft> {
-        val stored = getPreferences(context).getString(KEY_KEYBOARD_THEME_DRAFTS, null)
-            ?: return emptyList()
-        return try {
-            val array = JSONArray(stored)
-            buildList {
-                for (index in 0 until array.length()) {
-                    val item = array.optJSONObject(index) ?: continue
-                    val name = item.optString("name").trim()
-                    val themeObject = item.optJSONObject("theme") ?: continue
-                    val populatedArray = item.optJSONArray("populated_fields")
-                    val populatedFields = buildSet {
-                        if (populatedArray != null) {
-                            for (fieldIndex in 0 until populatedArray.length()) {
-                                populatedArray.optString(fieldIndex).takeIf(String::isNotBlank)?.let(::add)
-                            }
-                        }
-                    }
-                    if (name.isNotEmpty()) {
-                        add(
-                            KeyboardThemeDraft(
-                                name = name,
-                                theme = keyboardThemeFromJson(themeObject, defaultKeyboardTheme()),
-                                populatedFields = populatedFields
-                            )
-                        )
-                    }
-                }
-            }
-        } catch (error: Exception) {
-            Log.e(TAG, "Fehler beim Laden gespeicherter Keyboard-Theme-Entwürfe", error)
-            emptyList()
-        }
-    }
-
-    fun saveKeyboardThemeDraft(context: Context, draft: KeyboardThemeDraft) {
-        val normalizedName = draft.name.trim().ifEmpty { "Untitled theme" }
-        val drafts = getKeyboardThemeDrafts(context)
-            .filterNot { it.name.equals(normalizedName, ignoreCase = true) } +
-            draft.copy(name = normalizedName)
-        persistKeyboardThemeDrafts(context, drafts)
-    }
-
-    fun deleteKeyboardThemeDraft(context: Context, name: String) {
-        val drafts = getKeyboardThemeDrafts(context)
-            .filterNot { it.name.equals(name.trim(), ignoreCase = true) }
-        persistKeyboardThemeDrafts(context, drafts)
-    }
-
-    private fun persistKeyboardThemeDrafts(context: Context, drafts: List<KeyboardThemeDraft>) {
-        val array = JSONArray().apply {
-            drafts.forEach { draft ->
-                put(JSONObject().apply {
-                    put("name", draft.name)
-                    put("theme", keyboardThemeToJson(draft.theme))
-                    put("populated_fields", JSONArray(draft.populatedFields.toList()))
-                })
-            }
-        }
-        getPreferences(context).edit()
-            .putString(KEY_KEYBOARD_THEME_DRAFTS, array.toString())
-            .apply()
-    }
-
-    private fun persistSavedKeyboardThemes(
-        context: Context,
-        themes: List<NamedKeyboardTheme>
-    ) {
-        val array = JSONArray().apply {
-            themes.forEach { savedTheme ->
-                put(JSONObject().apply {
-                    put("name", savedTheme.name)
-                    put("theme", keyboardThemeToJson(savedTheme.theme))
-                })
-            }
-        }
-        getPreferences(context).edit()
-            .putString(KEY_KEYBOARD_THEME_SAVED_THEMES, array.toString())
-            .apply()
-    }
-
-    private fun keyboardThemeFromJson(
-        json: JSONObject,
-        defaults: KeyboardThemeSettings
-    ): KeyboardThemeSettings =
-        KeyboardThemeSettings(
-            background = json.optInt("background", defaults.background),
-            divider = json.optInt("divider", defaults.divider),
-            normalKey = json.optInt("normal_key", defaults.normalKey),
-            specialKey = json.optInt("special_key", defaults.specialKey),
-            textAndIcons = json.optInt("text_and_icons", defaults.textAndIcons),
-            ledInactive = json.optInt("led_inactive", defaults.ledInactive),
-            ledActive = json.optInt("led_active", defaults.ledActive),
-            ledLocked = json.optInt("led_locked", defaults.ledLocked),
-            accent = json.optInt("accent", defaults.accent),
-            cursorSwipe = json.optInt("cursor_swipe", defaults.cursorSwipe),
-            keyPopup = json.optInt("key_popup", defaults.keyPopup),
-            keyPopupSelected = json.optInt("key_popup_selected", defaults.keyPopupSelected),
-            suggestion = json.optInt("suggestion", defaults.suggestion),
-            statusBarButton = json.optInt("status_bar_button", defaults.statusBarButton),
-            keyCornerRadiusRatio = json.optDouble("key_corner_radius_ratio", defaults.keyCornerRadiusRatio.toDouble()).toFloat(),
-            chromeCornerRadiusRatio = json.optDouble("chrome_corner_radius_ratio", defaults.chromeCornerRadiusRatio.toDouble()).toFloat(),
-            keyHeightScale = json.optDouble("key_height_scale", defaults.keyHeightScale.toDouble()).toFloat(),
-            numberRowHeightScale = json.optDouble("number_row_height_scale", defaults.numberRowHeightScale.toDouble()).toFloat(),
-            keyWidthScale = json.optDouble("key_width_scale", defaults.keyWidthScale.toDouble()).toFloat(),
-            rowGapScale = json.optDouble("row_gap_scale", defaults.rowGapScale.toDouble()).toFloat(),
-            distributeHorizontalSpacing = json.optBoolean("distribute_horizontal_spacing", defaults.distributeHorizontalSpacing),
-            ortholinear = json.optBoolean("ortholinear", defaults.ortholinear),
-            showLeds = json.optBoolean("show_leds", defaults.showLeds),
-            suggestionsHeightScale = json.optDouble("suggestions_height_scale", defaults.suggestionsHeightScale.toDouble()).toFloat(),
-            variationsHeightScale = json.optDouble("variations_height_scale", defaults.variationsHeightScale.toDouble()).toFloat(),
-            keyPopupStyle = normalizeKeyboardThemePopupStyle(json.optString("key_popup_style", defaults.keyPopupStyle)),
-            keyPopupAttached = json.optBoolean("key_popup_attached", defaults.keyPopupAttached),
-            keyPopupTailEnabled = json.optBoolean("key_popup_tail_enabled", defaults.keyPopupTailEnabled),
-            keyPreviewAfterLongPress = json.optBoolean("key_preview_after_long_press", defaults.keyPreviewAfterLongPress),
-            keyAlternatesPopupEnabled = json.optBoolean("key_alternates_popup_enabled", defaults.keyAlternatesPopupEnabled),
-                textures = ThemeTextureModel.decode(json.optJSONObject("textures"))
-        )
-
-    private fun keyboardThemeToJson(theme: KeyboardThemeSettings): JSONObject =
-        JSONObject().apply {
-            put("background", theme.background)
-            put("divider", theme.divider)
-            put("normal_key", theme.normalKey)
-            put("special_key", theme.specialKey)
-            put("text_and_icons", theme.textAndIcons)
-            put("led_inactive", theme.ledInactive)
-            put("led_active", theme.ledActive)
-            put("led_locked", theme.ledLocked)
-            put("accent", theme.accent)
-            put("cursor_swipe", theme.cursorSwipe)
-            put("key_popup", theme.keyPopup)
-            put("key_popup_selected", theme.keyPopupSelected)
-            put("suggestion", theme.suggestion)
-            put("status_bar_button", theme.statusBarButton)
-            put("key_corner_radius_ratio", theme.keyCornerRadiusRatio.toDouble())
-            put("chrome_corner_radius_ratio", theme.chromeCornerRadiusRatio.toDouble())
-            put("key_height_scale", theme.keyHeightScale.toDouble())
-            put("number_row_height_scale", theme.numberRowHeightScale.toDouble())
-            put("key_width_scale", theme.keyWidthScale.toDouble())
-            put("row_gap_scale", theme.rowGapScale.toDouble())
-            put("distribute_horizontal_spacing", theme.distributeHorizontalSpacing)
-            put("ortholinear", theme.ortholinear)
-            put("show_leds", theme.showLeds)
-            put("suggestions_height_scale", theme.suggestionsHeightScale.toDouble())
-            put("variations_height_scale", theme.variationsHeightScale.toDouble())
-            put("key_popup_style", normalizeKeyboardThemePopupStyle(theme.keyPopupStyle))
-            put("key_popup_attached", theme.keyPopupAttached)
-            put("key_popup_tail_enabled", theme.keyPopupTailEnabled)
-            put("key_preview_after_long_press", theme.keyPreviewAfterLongPress)
-            put("key_alternates_popup_enabled", theme.keyAlternatesPopupEnabled)
-            if (theme.textures.isNotEmpty()) put("textures", ThemeTextureModel.encode(theme.textures))
-        }
-
-    private fun normalizeKeyboardThemePopupStyle(value: String): String =
-        when (value) {
-            KEYBOARD_THEME_POPUP_STYLE_CLASSIC -> KEYBOARD_THEME_POPUP_STYLE_CLASSIC
-            else -> KEYBOARD_THEME_POPUP_STYLE_FLOATING
-        }
+    fun deleteKeyboardThemeDraft(context: Context, name: String) = KeyboardThemeSettingsStore.deleteKeyboardThemeDraft(context, name)
 
     fun resolveEffectiveSoftwareKeyboardMode(context: Context): SoftwareKeyboardMode {
         getSoftwareKeyboardModeRuntimeOverride(context)?.let { return it }
@@ -1656,12 +1164,34 @@ object SettingsManager {
         return if (prefs.contains(KEY_TITAN2_ELITE_ROUNDED_CORNER_INSETS)) {
             prefs.getBoolean(KEY_TITAN2_ELITE_ROUNDED_CORNER_INSETS, false)
         } else {
-            rocks.pkb.plektra.inputmethod.DisplayCorners.hasRoundedDisplay(context)
+            DeviceSpecific.hasRoundedKeyboardDisplay(context)
         }
+    }
+
+    /** The keyboard bar's style; see `inputmethod/bar/ContourShell.kt`. */
+    fun getKeyboardBarShell(context: Context): String =
+        if (getPreferences(context).getString(KEY_KEYBOARD_BAR_SHELL, null) == "contour") "contour" else "arc"
+
+    fun setKeyboardBarShell(context: Context, shell: String) {
+        getPreferences(context).edit().putString(KEY_KEYBOARD_BAR_SHELL, shell).apply()
+    }
+
+    fun getContourLightGuideSpacing(context: Context): String =
+        if (getPreferences(context).getString(KEY_CONTOUR_LIGHT_GUIDE_SPACING, null) == "roomy") "roomy" else "compact"
+
+    fun setContourLightGuideSpacing(context: Context, spacing: String) {
+        getPreferences(context).edit().putString(KEY_CONTOUR_LIGHT_GUIDE_SPACING, spacing).apply()
     }
 
     fun getTitan2EliteFillBottomCorners(context: Context): Boolean =
         getPreferences(context).getBoolean(KEY_TITAN2_ELITE_FILL_BOTTOM_CORNERS, true)
+
+    fun getContourPlainWithNavigationBar(context: Context): Boolean =
+        getPreferences(context).getBoolean(KEY_CONTOUR_PLAIN_WITH_NAVIGATION_BAR, true)
+
+    fun setContourPlainWithNavigationBar(context: Context, enabled: Boolean) {
+        getPreferences(context).edit().putBoolean(KEY_CONTOUR_PLAIN_WITH_NAVIGATION_BAR, enabled).apply()
+    }
 
     fun setTitan2EliteFillBottomCorners(context: Context, enabled: Boolean) {
         getPreferences(context).edit()
@@ -1736,41 +1266,10 @@ object SettingsManager {
      * Moves every stored theme that still has the former software key height to the compact
      * default, once. Heights the user set themselves stay untouched.
      */
-    fun migrateCompactSoftwareKeyHeightOnce(context: Context) {
-        val prefs = getPreferences(context)
-        if (prefs.getBoolean(KEY_COMPACT_SOFTWARE_KEY_HEIGHT_MIGRATED_V1, false)) return
-        val editor = prefs.edit()
-        listOf(
-            KEY_KEYBOARD_THEME_HARDWARE, KEY_KEYBOARD_THEME_SOFTWARE,
-            KEY_KEYBOARD_THEME_LIGHT_HARDWARE, KEY_KEYBOARD_THEME_LIGHT_SOFTWARE,
-            KEY_KEYBOARD_THEME_DARK_HARDWARE, KEY_KEYBOARD_THEME_DARK_SOFTWARE,
-            KEY_KEYBOARD_THEME_SAVED_THEMES, KEY_KEYBOARD_THEME_DRAFTS
-        ).forEach { key ->
-            prefs.getString(key, null)?.let(::withCompactSoftwareKeyHeight)?.let { editor.putString(key, it) }
-        }
-        editor.putBoolean(KEY_COMPACT_SOFTWARE_KEY_HEIGHT_MIGRATED_V1, true).apply()
-    }
+    fun migrateCompactSoftwareKeyHeightOnce(context: Context) = KeyboardThemeSettingsStore.migrateCompactSoftwareKeyHeightOnce(context)
 
     /** The stored theme JSON with legacy default key heights replaced, or null when nothing changed. */
-    internal fun withCompactSoftwareKeyHeight(stored: String): String? {
-        val root = runCatching { org.json.JSONTokener(stored).nextValue() }.getOrNull() ?: return null
-        var changed = false
-        fun walk(value: Any?) {
-            when (value) {
-                is JSONObject -> {
-                    val height = value.optDouble("key_height_scale", Double.NaN)
-                    if (kotlin.math.abs(height - LEGACY_SOFTWARE_THEME_DEFAULT_KEY_HEIGHT) < 1e-4) {
-                        value.put("key_height_scale", SOFTWARE_THEME_DEFAULT_KEY_HEIGHT.toDouble())
-                        changed = true
-                    }
-                    value.keys().asSequence().toList().forEach { walk(value.opt(it)) }
-                }
-                is JSONArray -> for (index in 0 until value.length()) walk(value.opt(index))
-            }
-        }
-        walk(root)
-        return if (changed) root.toString() else null
-    }
+    internal fun withCompactSoftwareKeyHeight(stored: String): String? = KeyboardThemeSettingsStore.withCompactSoftwareKeyHeight(stored)
 
     /**
      * Returns the additional IME subtypes saved in preferences.
@@ -1801,6 +1300,11 @@ object SettingsManager {
     fun getLongPressThreshold(context: Context): Long {
         return getPreferences(context).getLong(KEY_LONG_PRESS_THRESHOLD, DEFAULT_LONG_PRESS_THRESHOLD)
     }
+
+    /** The hardware long-press threshold stored in [prefs], with the same default, clamped to its range. */
+    fun getLongPressThreshold(prefs: SharedPreferences): Long =
+        prefs.getLong(KEY_LONG_PRESS_THRESHOLD, DEFAULT_LONG_PRESS_THRESHOLD)
+            .coerceIn(MIN_LONG_PRESS_THRESHOLD, MAX_LONG_PRESS_THRESHOLD)
     
     /**
      * Sets the long-press threshold in milliseconds.
@@ -1888,6 +1392,22 @@ object SettingsManager {
             .putBoolean(KEY_CTRL_LATCH_STAYS_ON_SPACE, enabled)
             .apply()
     }
+
+    /** Smart toggle: a latched Alt switches off after an opening quote or bracket typed with Alt. */
+    fun getSmartAltOffAfterOpening(context: Context): Boolean =
+        getPreferences(context).getBoolean(KEY_SMART_ALT_OFF_AFTER_OPENING, false)
+
+    fun setSmartAltOffAfterOpening(context: Context, enabled: Boolean) {
+        getPreferences(context).edit().putBoolean(KEY_SMART_ALT_OFF_AFTER_OPENING, enabled).apply()
+    }
+
+    /** Smart toggle: a tap-latched Ctrl switches off after one shortcut (not after cursor moves). */
+    fun getSmartCtrlOffAfterShortcut(context: Context): Boolean =
+        getPreferences(context).getBoolean(KEY_SMART_CTRL_OFF_AFTER_SHORTCUT, false)
+
+    fun setSmartCtrlOffAfterShortcut(context: Context, enabled: Boolean) {
+        getPreferences(context).edit().putBoolean(KEY_SMART_CTRL_OFF_AFTER_SHORTCUT, enabled).apply()
+    }
     
     /**
      * Returns the minimum allowed value for the long-press threshold.
@@ -1904,47 +1424,13 @@ object SettingsManager {
      */
     fun getDefaultLongPressThreshold(): Long = DEFAULT_LONG_PRESS_THRESHOLD
 
-    fun getTypingSoundMode(context: Context): String {
-        val mode = getPreferences(context).getString(KEY_TYPING_SOUND_MODE, DEFAULT_TYPING_SOUND_MODE)
-        return when (mode) {
-            TYPING_SOUND_MODE_CLICK,
-            TYPING_SOUND_MODE_TYPEWRITER,
-            TYPING_SOUND_MODE_CUSTOM -> mode
-            else -> TYPING_SOUND_MODE_OFF
-        }
-    }
+    fun getTypingSoundMode(context: Context): String = TypingSoundSettingsStore.getTypingSoundMode(context)
 
-    fun setTypingSoundMode(context: Context, mode: String) {
-        val normalized = when (mode) {
-            TYPING_SOUND_MODE_CLICK,
-            TYPING_SOUND_MODE_TYPEWRITER,
-            TYPING_SOUND_MODE_CUSTOM -> mode
-            else -> TYPING_SOUND_MODE_OFF
-        }
-        getPreferences(context).edit()
-            .putString(KEY_TYPING_SOUND_MODE, normalized)
-            .apply()
-    }
+    fun setTypingSoundMode(context: Context, mode: String) = TypingSoundSettingsStore.setTypingSoundMode(context, mode)
 
-    fun getTypingSoundOutputMode(context: Context): String {
-        val mode = getPreferences(context).getString(KEY_TYPING_SOUND_OUTPUT_MODE, DEFAULT_TYPING_SOUND_OUTPUT_MODE)
-        return when (mode) {
-            TYPING_SOUND_OUTPUT_SYSTEM,
-            TYPING_SOUND_OUTPUT_NOTIFICATION -> mode
-            else -> TYPING_SOUND_OUTPUT_MEDIA
-        }
-    }
+    fun getTypingSoundOutputMode(context: Context): String = TypingSoundSettingsStore.getTypingSoundOutputMode(context)
 
-    fun setTypingSoundOutputMode(context: Context, mode: String) {
-        val normalized = when (mode) {
-            TYPING_SOUND_OUTPUT_SYSTEM,
-            TYPING_SOUND_OUTPUT_NOTIFICATION -> mode
-            else -> TYPING_SOUND_OUTPUT_MEDIA
-        }
-        getPreferences(context).edit()
-            .putString(KEY_TYPING_SOUND_OUTPUT_MODE, normalized)
-            .apply()
-    }
+    fun setTypingSoundOutputMode(context: Context, mode: String) = TypingSoundSettingsStore.setTypingSoundOutputMode(context, mode)
 
     fun getTapHapticUseSystem(context: Context): Boolean =
         getPreferences(context).getBoolean(KEY_TAP_HAPTIC_USE_SYSTEM, DEFAULT_TAP_HAPTIC_USE_SYSTEM)
@@ -1973,156 +1459,17 @@ object SettingsManager {
 
     fun getMaxTapHapticDurationMs(): Long = MAX_TAP_HAPTIC_DURATION_MS
 
-    fun getTypingSoundCustomDisplayName(context: Context): String? {
-        return getPreferences(context)
-            .getString(KEY_TYPING_SOUND_CUSTOM_DISPLAY_NAME, null)
-            ?.takeIf { it.isNotBlank() }
-    }
+    fun getTypingSoundCustomDisplayName(context: Context): String? = TypingSoundSettingsStore.getTypingSoundCustomDisplayName(context)
 
-    fun getTypingSoundCustomFile(context: Context): File? {
-        val fileName = getPreferences(context)
-            .getString(KEY_TYPING_SOUND_CUSTOM_FILE_NAME, null)
-            ?.takeIf { it.isNotBlank() }
-            ?: return null
-        return File(File(context.filesDir, TYPING_SOUND_CUSTOM_DIR), fileName).takeIf { it.isFile }
-    }
+    fun getTypingSoundCustomFile(context: Context): File? = TypingSoundSettingsStore.getTypingSoundCustomFile(context)
 
-    fun getTypingSoundCustomGroupFiles(context: Context): Map<String, List<File>> {
-        val storedName = getPreferences(context)
-            .getString(KEY_TYPING_SOUND_CUSTOM_FILE_NAME, null)
-            ?.takeIf { it.isNotBlank() }
-            ?: return emptyMap()
-        val root = File(File(context.filesDir, TYPING_SOUND_CUSTOM_DIR), storedName)
-        if (!root.isDirectory) {
-            getTypingSoundCustomFile(context)?.let { file ->
-                return mapOf("normal" to listOf(file))
-            }
-            return emptyMap()
-        }
+    fun getTypingSoundCustomGroupFiles(context: Context): Map<String, List<File>> = TypingSoundSettingsStore.getTypingSoundCustomGroupFiles(context)
 
-        return TYPING_SOUND_GROUPS.associateWith { group ->
-            File(root, group)
-                .listFiles()
-                .orEmpty()
-                .filter { it.isFile && it.extension.lowercase() in TYPING_SOUND_AUDIO_EXTENSIONS }
-                .sortedBy { it.name }
-        }.filterValues { it.isNotEmpty() }
-    }
+    fun importTypingSoundPack(context: Context, uri: Uri): Boolean = TypingSoundSettingsStore.importTypingSoundPack(context, uri)
 
-    fun importTypingSoundPack(context: Context, uri: Uri): Boolean {
-        val displayName = queryDisplayName(context, uri) ?: return false
-        val extension = displayName.substringAfterLast('.', "").lowercase()
-        if (extension != "zip") {
-            return false
-        }
+    fun importTypingSound(context: Context, uri: Uri): Boolean = TypingSoundSettingsStore.importTypingSoundPack(context, uri)
 
-        val targetDir = File(context.filesDir, TYPING_SOUND_CUSTOM_DIR).apply { mkdirs() }
-        val stagingDir = File(targetDir, "${TYPING_SOUND_CUSTOM_PACK_DIR}_staging").apply {
-            deleteRecursively()
-            mkdirs()
-        }
-        val finalDir = File(targetDir, TYPING_SOUND_CUSTOM_PACK_DIR)
-
-        return try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                extractTypingSoundPack(input, stagingDir)
-            } ?: return false
-
-            if (File(stagingDir, "normal").listFiles().orEmpty().none { it.isFile }) {
-                stagingDir.deleteRecursively()
-                return false
-            }
-
-            finalDir.deleteRecursively()
-            if (!stagingDir.renameTo(finalDir)) {
-                stagingDir.copyRecursively(finalDir, overwrite = true)
-                stagingDir.deleteRecursively()
-            }
-
-            getPreferences(context).edit()
-                .putString(KEY_TYPING_SOUND_CUSTOM_FILE_NAME, finalDir.name)
-                .putString(KEY_TYPING_SOUND_CUSTOM_DISPLAY_NAME, displayName)
-                .putString(KEY_TYPING_SOUND_MODE, TYPING_SOUND_MODE_CUSTOM)
-                .putLong(KEY_TYPING_SOUND_UPDATED_AT, System.currentTimeMillis())
-                .apply()
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "Error importing typing sound", e)
-            stagingDir.deleteRecursively()
-            false
-        }
-    }
-
-    fun importTypingSound(context: Context, uri: Uri): Boolean = importTypingSoundPack(context, uri)
-
-    private fun queryDisplayName(context: Context, uri: Uri): String? {
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (nameIndex != -1 && cursor.moveToFirst()) {
-                    return cursor.getString(nameIndex)
-                }
-            }
-        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-    }
-
-    private fun extractTypingSoundPack(input: InputStream, targetDir: File) {
-        var fileCount = 0
-        var totalBytes = 0L
-        ZipInputStream(input.buffered()).use { zip ->
-            var entry = zip.nextEntry
-            val canonicalTargetRoot = targetDir.canonicalFile
-
-            while (entry != null) {
-                val entryName = entry.name.removePrefix("./")
-                if (!entry.isDirectory && !entryName.startsWith("__MACOSX/")) {
-                    val group = resolveTypingSoundGroup(entryName)
-                    val extension = entryName.substringAfterLast('.', "").lowercase()
-                    if (group != null && extension in TYPING_SOUND_AUDIO_EXTENSIONS) {
-                        fileCount += 1
-                        if (fileCount > TYPING_SOUND_MAX_PACK_FILES) {
-                            throw IllegalArgumentException("Typing sound pack has too many files")
-                        }
-
-                        val outFile = File(File(targetDir, group).apply { mkdirs() }, "${fileCount.toString().padStart(3, '0')}.$extension")
-                        val canonicalOutFile = outFile.canonicalFile
-                        if (!canonicalOutFile.path.startsWith(canonicalTargetRoot.path)) {
-                            throw IllegalStateException("Refusing to unzip entry outside target dir: $entryName")
-                        }
-
-                        canonicalOutFile.outputStream().use { output ->
-                            totalBytes += copyWithLimit(zip, output, TYPING_SOUND_MAX_FILE_BYTES, TYPING_SOUND_MAX_PACK_BYTES - totalBytes)
-                        }
-                    }
-                }
-
-                zip.closeEntry()
-                entry = zip.nextEntry
-            }
-        }
-    }
-
-    private fun resolveTypingSoundGroup(entryName: String): String? {
-        val parts = entryName.split('/').filter { it.isNotBlank() }
-        return parts.firstOrNull { it.lowercase() in TYPING_SOUND_GROUPS }?.lowercase()
-    }
-
-    private fun copyWithLimit(input: InputStream, output: OutputStream, maxBytes: Long, remainingPackBytes: Long = Long.MAX_VALUE): Long {
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        var copied = 0L
-        while (true) {
-            val read = input.read(buffer)
-            if (read == -1) break
-            copied += read
-            if (copied > maxBytes || copied > remainingPackBytes) {
-                throw IllegalArgumentException("Typing sound import exceeds size limits")
-            }
-            output.write(buffer, 0, read)
-        }
-        return copied
-    }
-    
-    /**
+        /**
      * Returns the swipe incremental threshold in DIP.
      * This is the distance that must be traveled to move the cursor one position.
      */
@@ -2159,91 +1506,67 @@ object SettingsManager {
     /**
      * Returns the state of auto-capitalization for the first letter.
      */
-    fun getAutoCapitalizeFirstLetter(context: Context): Boolean {
-        return getPreferences(context).getBoolean(KEY_AUTO_CAPITALIZE_FIRST_LETTER, DEFAULT_AUTO_CAPITALIZE_FIRST_LETTER)
-    }
-    
+    fun getAutoCapitalizeFirstLetter(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.autoCapitalizeFirstLetter)
+
     /**
      * Sets the state of auto-capitalization for the first letter.
      */
     fun setAutoCapitalizeFirstLetter(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_AUTO_CAPITALIZE_FIRST_LETTER, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.autoCapitalizeFirstLetter, enabled)
     }
 
-    fun getAutoCapitalizeRespectManualShiftOff(context: Context): Boolean {
-        return getPreferences(context).getBoolean(
-            KEY_AUTO_CAPITALIZE_RESPECT_MANUAL_SHIFT_OFF,
-            DEFAULT_AUTO_CAPITALIZE_RESPECT_MANUAL_SHIFT_OFF
-        )
-    }
+    fun getAutoCapitalizeRespectManualShiftOff(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.autoCapitalizeRespectManualShiftOff)
 
     fun setAutoCapitalizeRespectManualShiftOff(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_AUTO_CAPITALIZE_RESPECT_MANUAL_SHIFT_OFF, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.autoCapitalizeRespectManualShiftOff, enabled)
     }
 
-    fun getAutoCapitalizeRestrictedFields(context: Context): Boolean {
-        return getPreferences(context).getBoolean(
-            KEY_AUTO_CAPITALIZE_RESTRICTED_FIELDS,
-            DEFAULT_AUTO_CAPITALIZE_RESTRICTED_FIELDS
-        )
-    }
+    fun getAutoCapitalizeRestrictedFields(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.autoCapitalizeRestrictedFields)
 
     fun setAutoCapitalizeRestrictedFields(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_AUTO_CAPITALIZE_RESTRICTED_FIELDS, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.autoCapitalizeRestrictedFields, enabled)
     }
 
     /**
      * Returns the state of auto-capitalization after period.
      */
-    fun getAutoCapitalizeAfterPeriod(context: Context): Boolean {
-        return getPreferences(context).getBoolean(KEY_AUTO_CAPITALIZE_AFTER_PERIOD, DEFAULT_AUTO_CAPITALIZE_AFTER_PERIOD)
-    }
+    fun getAutoCapitalizeAfterPeriod(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.autoCapitalizeAfterPeriod)
 
     /**
      * Sets the state of auto-capitalization after period.
      */
     fun setAutoCapitalizeAfterPeriod(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_AUTO_CAPITALIZE_AFTER_PERIOD, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.autoCapitalizeAfterPeriod, enabled)
     }
 
     /**
      * Returns the state of the double-space-to-period feature.
      */
-    fun getDoubleSpaceToPeriod(context: Context): Boolean {
-        return getPreferences(context).getBoolean(KEY_DOUBLE_SPACE_TO_PERIOD, DEFAULT_DOUBLE_SPACE_TO_PERIOD)
-    }
-    
+    fun getDoubleSpaceToPeriod(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.doubleSpaceToPeriod)
+
     /**
      * Sets the state of the double-space-to-period feature.
      */
     fun setDoubleSpaceToPeriod(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_DOUBLE_SPACE_TO_PERIOD, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.doubleSpaceToPeriod, enabled)
     }
 
     /**
      * Returns the state of spaced-hyphen-to-en-dash smart punctuation.
      */
-    fun getSpacedHyphenToEnDash(context: Context): Boolean {
-        return getPreferences(context).getBoolean(KEY_SPACED_HYPHEN_TO_EN_DASH, DEFAULT_SPACED_HYPHEN_TO_EN_DASH)
-    }
+    fun getSpacedHyphenToEnDash(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.spacedHyphenToEnDash)
 
     /**
      * Sets the state of spaced-hyphen-to-en-dash smart punctuation.
      */
     fun setSpacedHyphenToEnDash(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_SPACED_HYPHEN_TO_EN_DASH, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.spacedHyphenToEnDash, enabled)
     }
 
     fun getSpacedHyphenDashStyle(context: Context): String {
@@ -2268,43 +1591,25 @@ object SettingsManager {
             .apply()
     }
 
-    fun getMidWordQuoteToApostrophe(context: Context): Boolean {
-        return getPreferences(context).getBoolean(
-            KEY_MID_WORD_QUOTE_TO_APOSTROPHE,
-            DEFAULT_MID_WORD_QUOTE_TO_APOSTROPHE
-        )
-    }
+    fun getMidWordQuoteToApostrophe(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.midWordQuoteToApostrophe)
 
     fun setMidWordQuoteToApostrophe(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_MID_WORD_QUOTE_TO_APOSTROPHE, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.midWordQuoteToApostrophe, enabled)
     }
 
-    fun getFrenchPunctuationSpacing(context: Context): Boolean {
-        return getPreferences(context).getBoolean(
-            KEY_FRENCH_PUNCTUATION_SPACING,
-            DEFAULT_FRENCH_PUNCTUATION_SPACING
-        )
-    }
+    fun getFrenchPunctuationSpacing(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.frenchPunctuationSpacing)
 
     fun setFrenchPunctuationSpacing(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_FRENCH_PUNCTUATION_SPACING, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.frenchPunctuationSpacing, enabled)
     }
 
-    fun getFrenchPunctuationOnlyFrenchLayouts(context: Context): Boolean {
-        return getPreferences(context).getBoolean(
-            KEY_FRENCH_PUNCTUATION_ONLY_FRENCH,
-            DEFAULT_FRENCH_PUNCTUATION_ONLY_FRENCH
-        )
-    }
+    fun getFrenchPunctuationOnlyFrenchLayouts(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.frenchPunctuationOnlyFrench)
 
     fun setFrenchPunctuationOnlyFrenchLayouts(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_FRENCH_PUNCTUATION_ONLY_FRENCH, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.frenchPunctuationOnlyFrench, enabled)
     }
 
     fun shouldApplyFrenchPunctuationSpacing(context: Context): Boolean {
@@ -2331,30 +1636,18 @@ object SettingsManager {
         }
     }
 
-    fun getCommaSpace(context: Context): Boolean {
-        return getPreferences(context).getBoolean(
-            KEY_COMMA_SPACE,
-            DEFAULT_COMMA_SPACE
-        )
-    }
+    fun getCommaSpace(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.commaSpace)
 
     fun setCommaSpace(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_COMMA_SPACE, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.commaSpace, enabled)
     }
 
-    fun getAutoSpaceAfterSuggestion(context: Context): Boolean {
-        return getPreferences(context).getBoolean(
-            KEY_AUTO_SPACE_AFTER_SUGGESTION,
-            DEFAULT_AUTO_SPACE_AFTER_SUGGESTION
-        )
-    }
+    fun getAutoSpaceAfterSuggestion(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.autoSpaceAfterSuggestion)
 
     fun setAutoSpaceAfterSuggestion(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_AUTO_SPACE_AFTER_SUGGESTION, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.autoSpaceAfterSuggestion, enabled)
     }
 
     fun getAutoSpacePunctuation(context: Context): String {
@@ -2481,19 +1774,50 @@ object SettingsManager {
     const val KEY_HIDE_IME_CAPTION_BAR = "hide_ime_caption_bar"
 
     /**
-     * Whether Plektra hides Android's IME caption bar (navigation handle, back and keyboard
-     * switch below the keyboard) on API 34+. A stored choice always wins; without one, the
-     * device default of [rocks.pkb.plektra.inputmethod.ImeCaptionBarDefaults] applies and is
-     * never persisted.
+     * The user's choice for Android's IME caption bar (navigation handle, back and keyboard
+     * switch below the keyboard) on API 34+. It is stored as [KEY_HIDE_IME_CAPTION_BAR]:
+     * `true` hides, `false` shows, and no stored value follows the device default.
      */
-    fun getHideImeCaptionBar(context: Context): Boolean {
+    enum class ImeCaptionBarChoice { AUTOMATIC, HIDE, SHOW }
+
+    fun getImeCaptionBarChoice(context: Context): ImeCaptionBarChoice {
         val prefs = getPreferences(context)
-        return if (prefs.contains(KEY_HIDE_IME_CAPTION_BAR)) prefs.getBoolean(KEY_HIDE_IME_CAPTION_BAR, false)
-        else rocks.pkb.plektra.inputmethod.ImeCaptionBarDefaults.hideByDefault()
+        return when {
+            !prefs.contains(KEY_HIDE_IME_CAPTION_BAR) -> ImeCaptionBarChoice.AUTOMATIC
+            prefs.getBoolean(KEY_HIDE_IME_CAPTION_BAR, false) -> ImeCaptionBarChoice.HIDE
+            else -> ImeCaptionBarChoice.SHOW
+        }
+    }
+
+    fun setImeCaptionBarChoice(context: Context, choice: ImeCaptionBarChoice) {
+        val editor = getPreferences(context).edit()
+        when (choice) {
+            ImeCaptionBarChoice.AUTOMATIC -> editor.remove(KEY_HIDE_IME_CAPTION_BAR)
+            ImeCaptionBarChoice.HIDE -> editor.putBoolean(KEY_HIDE_IME_CAPTION_BAR, true)
+            ImeCaptionBarChoice.SHOW -> editor.putBoolean(KEY_HIDE_IME_CAPTION_BAR, false)
+        }
+        editor.apply()
+    }
+
+    /**
+     * Whether the automatic choice hides the caption bar right now: it follows the built-in or
+     * connected hardware keyboard and the effective software keyboard mode, see
+     * [rocks.pkb.plektra.inputmethod.ImeCaptionBarDefaults]. It is never persisted.
+     */
+    fun hidesImeCaptionBarAutomatically(context: Context): Boolean =
+        rocks.pkb.plektra.inputmethod.ImeCaptionBarDefaults.hideByDefault(
+            fullSoftwareKeyboardMode = resolveEffectiveSoftwareKeyboardMode(context) == SoftwareKeyboardMode.FORCE_VIRTUAL
+        )
+
+    /** Whether Plektra hides the IME caption bar: a stored choice, else the automatic default. */
+    fun getHideImeCaptionBar(context: Context): Boolean = when (getImeCaptionBarChoice(context)) {
+        ImeCaptionBarChoice.AUTOMATIC -> hidesImeCaptionBarAutomatically(context)
+        ImeCaptionBarChoice.HIDE -> true
+        ImeCaptionBarChoice.SHOW -> false
     }
 
     fun setHideImeCaptionBar(context: Context, hide: Boolean) {
-        getPreferences(context).edit().putBoolean(KEY_HIDE_IME_CAPTION_BAR, hide).apply()
+        setImeCaptionBarChoice(context, if (hide) ImeCaptionBarChoice.HIDE else ImeCaptionBarChoice.SHOW)
     }
 
     const val KEY_IME_SWITCHER_IN_BAR = "ime_switcher_in_bar"
@@ -2540,10 +1864,10 @@ object SettingsManager {
     const val KEY_HARDWARE_ONLY_MODE = "hardware_only_mode"
 
     fun getHardwareOnlyMode(context: Context): Boolean =
-        getPreferences(context).getBoolean(KEY_HARDWARE_ONLY_MODE, false)
+        settingsEngine(context).get(PlektraSettingsCatalog.hardwareOnlyMode)
 
     fun setHardwareOnlyMode(context: Context, enabled: Boolean) {
-        getPreferences(context).edit().putBoolean(KEY_HARDWARE_ONLY_MODE, enabled).apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.hardwareOnlyMode, enabled)
     }
 
     /** The single surface veto: global hardware-only mode or the per-app »never show the bar«. */
@@ -2628,7 +1952,8 @@ object SettingsManager {
     }
 
     fun getClicksMetaButtonMode(context: Context): ClicksPowerButtonMode =
-        ClicksPowerButtonMode.fromPersistedValue(
+        if (!BuildConfig.ENABLE_ACCESSIBILITY_SERVICE) ClicksPowerButtonMode.NATIVE
+        else ClicksPowerButtonMode.fromPersistedValue(
             getPreferences(context).getString(KEY_CLICKS_META_BUTTON_MODE, null)
         )
 
@@ -2760,7 +2085,11 @@ object SettingsManager {
     internal fun applyClicksRecommendedButtonModes(context: Context): Boolean =
         getPreferences(context).edit()
             .putString(KEY_CLICKS_BUTTON_MODE, ClicksPowerButtonMode.QUICK_LAUNCHER.persistedValue)
-            .putString(KEY_CLICKS_META_BUTTON_MODE, ClicksPowerButtonMode.QUICK_LAUNCHER.persistedValue)
+            .putString(
+                KEY_CLICKS_META_BUTTON_MODE,
+                if (BuildConfig.ENABLE_ACCESSIBILITY_SERVICE) ClicksPowerButtonMode.QUICK_LAUNCHER.persistedValue
+                else ClicksPowerButtonMode.NATIVE.persistedValue
+            )
             .putString(KEY_CLICKS_ALT_BUTTON_MODE, ClicksPowerButtonMode.NATIVE.persistedValue)
             .putString(KEY_CLICKS_MICROPHONE_BUTTON_MODE, ClicksPowerButtonMode.NATIVE.persistedValue)
             .putBoolean(KEY_ALT_CTRL_SPEECH_SHORTCUT, true)
@@ -2770,20 +2099,14 @@ object SettingsManager {
      * Returns whether Ctrl+letter app shortcuts should be resolved through
      * the active Plektra layout before being passed to the target app.
      */
-    fun getLayoutAwareCtrlShortcutsEnabled(context: Context): Boolean {
-        return getPreferences(context).getBoolean(
-            KEY_LAYOUT_AWARE_CTRL_SHORTCUTS,
-            DEFAULT_LAYOUT_AWARE_CTRL_SHORTCUTS
-        )
-    }
+    fun getLayoutAwareCtrlShortcutsEnabled(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.layoutAwareCtrlShortcuts)
 
     /**
      * Sets whether Ctrl+letter app shortcuts should use the active Plektra layout.
      */
     fun setLayoutAwareCtrlShortcutsEnabled(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_LAYOUT_AWARE_CTRL_SHORTCUTS, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.layoutAwareCtrlShortcuts, enabled)
     }
 
     /**
@@ -3016,49 +2339,40 @@ object SettingsManager {
     /**
      * Returns whether Shift+Backspace performs forward delete.
      */
-    fun getShiftBackspaceDelete(context: Context): Boolean {
-        return getPreferences(context).getBoolean(KEY_SHIFT_BACKSPACE_DELETE, DEFAULT_SHIFT_BACKSPACE_DELETE)
-    }
+    fun getShiftBackspaceDelete(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.shiftBackspaceDelete)
 
     /**
      * Sets whether Shift+Backspace performs forward delete.
      */
     fun setShiftBackspaceDelete(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_SHIFT_BACKSPACE_DELETE, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.shiftBackspaceDelete, enabled)
     }
 
     /**
      * Returns whether Alt+Backspace performs forward delete.
      */
-    fun getAltBackspaceDelete(context: Context): Boolean {
-        return getPreferences(context).getBoolean(KEY_ALT_BACKSPACE_DELETE, DEFAULT_ALT_BACKSPACE_DELETE)
-    }
+    fun getAltBackspaceDelete(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.altBackspaceDelete)
 
     /**
      * Sets whether Alt+Backspace performs forward delete.
      */
     fun setAltBackspaceDelete(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_ALT_BACKSPACE_DELETE, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.altBackspaceDelete, enabled)
     }
 
     /**
      * Returns whether Backspace at line start performs forward delete.
      */
-    fun getBackspaceAtStartDelete(context: Context): Boolean {
-        return getPreferences(context).getBoolean(KEY_BACKSPACE_AT_START_DELETE, DEFAULT_BACKSPACE_AT_START_DELETE)
-    }
+    fun getBackspaceAtStartDelete(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.backspaceAtStartDelete)
 
     /**
      * Sets whether Backspace at line start performs forward delete.
      */
     fun setBackspaceAtStartDelete(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_BACKSPACE_AT_START_DELETE, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.backspaceAtStartDelete, enabled)
     }
 
     /**
@@ -3265,17 +2579,14 @@ object SettingsManager {
     /**
      * Returns whether Alt/Alt-Lock should be cleared when pressing Space.
      */
-    fun getClearAltOnSpace(context: Context): Boolean {
-        return getPreferences(context).getBoolean(KEY_CLEAR_ALT_ON_SPACE, DEFAULT_CLEAR_ALT_ON_SPACE)
-    }
+    fun getClearAltOnSpace(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.clearAltOnSpace)
 
     /**
      * Sets whether Alt/Alt-Lock should be cleared when pressing Space.
      */
     fun setClearAltOnSpace(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_CLEAR_ALT_ON_SPACE, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.clearAltOnSpace, enabled)
     }
     
     /**
@@ -3483,33 +2794,27 @@ object SettingsManager {
     /**
      * Returns whether auto-correction is enabled.
      */
-    fun getAutoCorrectEnabled(context: Context): Boolean {
-        return getPreferences(context).getBoolean(KEY_AUTO_CORRECT_ENABLED, DEFAULT_AUTO_CORRECT_ENABLED)
-    }
+    fun getAutoCorrectEnabled(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.autoCorrectEnabled)
 
     /**
      * Sets whether auto-correction is enabled.
      */
     fun setAutoCorrectEnabled(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_AUTO_CORRECT_ENABLED, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.autoCorrectEnabled, enabled)
     }
 
     /**
      * Returns whether inline suggestions are enabled.
      */
-    fun getSuggestionsEnabled(context: Context): Boolean {
-        return getPreferences(context).getBoolean(KEY_SUGGESTIONS_ENABLED, DEFAULT_SUGGESTIONS_ENABLED)
-    }
+    fun getSuggestionsEnabled(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.suggestionsEnabled)
 
     /**
      * Enables or disables inline suggestions.
      */
     fun setSuggestionsEnabled(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_SUGGESTIONS_ENABLED, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.suggestionsEnabled, enabled)
     }
 
     fun getSuggestionsBold(context: Context): Boolean =
@@ -3531,7 +2836,8 @@ object SettingsManager {
     }
 
     /**
-     * Enables or disables usage-based suggestion personalization without deleting stored data.
+     * Enables or disables usage-based suggestion personalization. Learned words and next-word data
+     * stay; counts of unknown words not learned yet are deleted when it is turned off.
      */
     fun setSuggestionsPersonalizationEnabled(context: Context, enabled: Boolean) {
         val editor = getPreferences(context).edit()
@@ -3540,6 +2846,7 @@ object SettingsManager {
             editor.putBoolean(KEY_SUGGESTION_STARTER_WORDS_ENABLED, getSuggestionsPersonalizationEnabled(context))
         }
         editor.putBoolean(KEY_SUGGESTIONS_PERSONALIZATION_ENABLED, enabled).apply()
+        rocks.pkb.plektra.core.suggestions.UnknownWordLearningStorage.clearCountsIfLearningOff(context)
     }
 
     /**
@@ -3571,6 +2878,26 @@ object SettingsManager {
         getPreferences(context).edit()
             .putBoolean(KEY_SUGGESTIONS_ADD_WORD_BUTTON_ENABLED, enabled)
             .apply()
+    }
+
+    /**
+     * How many confirmed uses add an unknown word to the user dictionary on its own; 0 is off.
+     * Counting additionally needs personalization, see [getSuggestionsPersonalizationEnabled].
+     */
+    fun getSuggestionsAutoLearnThreshold(context: Context): Int {
+        val stored = getPreferences(context).getInt(
+            KEY_SUGGESTIONS_AUTO_LEARN_THRESHOLD,
+            DEFAULT_SUGGESTIONS_AUTO_LEARN_THRESHOLD
+        )
+        return stored.takeIf { it in SUGGESTIONS_AUTO_LEARN_THRESHOLDS } ?: DEFAULT_SUGGESTIONS_AUTO_LEARN_THRESHOLD
+    }
+
+    fun setSuggestionsAutoLearnThreshold(context: Context, threshold: Int) {
+        require(threshold in SUGGESTIONS_AUTO_LEARN_THRESHOLDS) { "Unsupported auto-learn threshold $threshold" }
+        getPreferences(context).edit()
+            .putInt(KEY_SUGGESTIONS_AUTO_LEARN_THRESHOLD, threshold)
+            .apply()
+        rocks.pkb.plektra.core.suggestions.UnknownWordLearningStorage.clearCountsIfLearningOff(context)
     }
 
     /**
@@ -3641,6 +2968,13 @@ object SettingsManager {
     }
 
     /**
+     * Whether dictionary corrections run at Space and Enter: they draw on the experimental
+     * suggestion engine, so they stay off while it is off even if the switch is on.
+     */
+    fun isAutoReplaceOnSpaceEnterActive(context: Context): Boolean =
+        isExperimentalSuggestionsEnabled(context) && getAutoReplaceOnSpaceEnter(context)
+
+    /**
      * Returns whether auto-replace on space/enter is enabled.
      */
     fun getAutoReplaceOnSpaceEnter(context: Context): Boolean {
@@ -3707,6 +3041,51 @@ object SettingsManager {
         getPreferences(context).edit()
             .putBoolean(KEY_USE_EDIT_TYPE_RANKING, enabled)
             .apply()
+    }
+
+    fun getCompoundSuggestionsEnabled(context: Context): Boolean =
+        getPreferences(context).getBoolean(KEY_SUGGESTIONS_COMPOUND_ENABLED, true)
+
+    fun setCompoundSuggestionsEnabled(context: Context, enabled: Boolean) {
+        getPreferences(context).edit().putBoolean(KEY_SUGGESTIONS_COMPOUND_ENABLED, enabled).apply()
+    }
+
+    fun getCompoundAutocorrectEnabled(context: Context): Boolean =
+        getPreferences(context).getBoolean(
+            KEY_SUGGESTIONS_COMPOUND_AUTOCORRECT_ENABLED,
+            BuildConfig.RELEASE_CHANNEL == "nightly" && !BuildConfig.IS_FDROID_BUILD
+        )
+
+    fun setCompoundAutocorrectEnabled(context: Context, enabled: Boolean) {
+        getPreferences(context).edit().putBoolean(KEY_SUGGESTIONS_COMPOUND_AUTOCORRECT_ENABLED, enabled).apply()
+    }
+
+    fun isNeuralLmRerankDefaultEnabled(): Boolean =
+        BuildConfig.RELEASE_CHANNEL == "nightly" && !BuildConfig.IS_FDROID_BUILD
+
+    fun getNeuralLmRerankEnabled(context: Context): Boolean =
+        getPreferences(context).getBoolean(
+            KEY_SUGGESTIONS_NEURAL_LM_RERANK_ENABLED,
+            isNeuralLmRerankDefaultEnabled()
+        )
+
+    fun setNeuralLmRerankEnabled(context: Context, enabled: Boolean) {
+        getPreferences(context).edit().putBoolean(KEY_SUGGESTIONS_NEURAL_LM_RERANK_ENABLED, enabled).apply()
+    }
+
+    fun getMultiWordSlot2Enabled(context: Context): Boolean =
+        getPreferences(context).getBoolean(KEY_SUGGESTIONS_MULTI_WORD_SLOT2_ENABLED, false)
+
+    fun setMultiWordSlot2Enabled(context: Context, enabled: Boolean) {
+        getPreferences(context).edit().putBoolean(KEY_SUGGESTIONS_MULTI_WORD_SLOT2_ENABLED, enabled).apply()
+    }
+
+    /**
+     * Returns true when the user or a preset explicitly persisted enabled replacement languages.
+     */
+    fun hasExplicitAutoCorrectEnabledLanguages(context: Context): Boolean {
+        val languagesString = getPreferences(context).getString(KEY_AUTO_CORRECT_ENABLED_LANGUAGES, null)
+        return !languagesString.isNullOrBlank()
     }
 
     /**
@@ -4052,8 +3431,8 @@ object SettingsManager {
     fun resolveLongPressSymPage(context: Context): Int =
         resolveLongPressSymPage(context, getLongPressModifier(context))
 
-    /** Returns 1 for Emoji and 2 for Symbols for the given long-press action. */
-    fun resolveLongPressSymPage(context: Context, mode: String): Int = when (mode) {
+    /** The SYM page a long press in [longPressMode] reads. */
+    fun resolveLongPressSymPage(context: Context, longPressMode: String): Int = when (longPressMode) {
         "sym_emoji" -> 1
         "sym_symbols" -> 2
         else -> if (getSymPagesConfig(context).prefersEmojiLongPressLayer()) 1 else 2
@@ -4724,6 +4103,34 @@ object SettingsManager {
         getPreferences(context).edit().putBoolean("ctrl_language_previous", enabled).apply()
     }
 
+    fun getQuickLauncherMetaShortcuts(context: Context): Boolean =
+        getPreferences(context).getBoolean("quick_launcher_meta_shortcuts", false)
+
+    fun setQuickLauncherMetaShortcuts(context: Context, enabled: Boolean) {
+        getPreferences(context).edit().putBoolean("quick_launcher_meta_shortcuts", enabled).apply()
+    }
+
+    fun getQuickLauncherMetaShortcutsInTextFields(context: Context): Boolean =
+        getPreferences(context).getBoolean("quick_launcher_meta_in_text_fields", true)
+
+    fun setQuickLauncherMetaShortcutsInTextFields(context: Context, enabled: Boolean) {
+        getPreferences(context).edit().putBoolean("quick_launcher_meta_in_text_fields", enabled).apply()
+    }
+
+    fun getQuickLauncherMetaSpace(context: Context): Boolean =
+        getPreferences(context).getBoolean("quick_launcher_meta_space", true)
+
+    fun setQuickLauncherMetaSpace(context: Context, enabled: Boolean) {
+        getPreferences(context).edit().putBoolean("quick_launcher_meta_space", enabled).apply()
+    }
+
+    fun getQuickLauncherMetaTap(context: Context): Boolean =
+        getPreferences(context).getBoolean("quick_launcher_meta_tap", false)
+
+    fun setQuickLauncherMetaTap(context: Context, enabled: Boolean) {
+        getPreferences(context).edit().putBoolean("quick_launcher_meta_tap", enabled).apply()
+    }
+
     // The legacy preference name applies to every assigned Alt shortcut in text fields.
     fun getQuickLauncherAltShortcutsInTextFields(context: Context): Boolean =
         getPreferences(context).getBoolean(KEY_QUICK_LAUNCHER_ALT_SPACE_IN_TEXT_FIELDS,
@@ -4887,33 +4294,27 @@ object SettingsManager {
     /**
      * Returns whether nav mode is enabled.
      */
-    fun getNavModeEnabled(context: Context): Boolean {
-        return getPreferences(context).getBoolean(KEY_NAV_MODE_ENABLED, DEFAULT_NAV_MODE_ENABLED)
-    }
-    
+    fun getNavModeEnabled(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.navModeEnabled)
+
     /**
      * Sets whether nav mode is enabled.
      */
     fun setNavModeEnabled(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_NAV_MODE_ENABLED, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.navModeEnabled, enabled)
     }
 
     /**
      * Returns whether holding Ctrl should use Nav Mode mappings in text fields.
      */
-    fun getNavModeCtrlHoldEnabled(context: Context): Boolean {
-        return getPreferences(context).getBoolean(KEY_NAV_MODE_CTRL_HOLD_ENABLED, DEFAULT_NAV_MODE_CTRL_HOLD_ENABLED)
-    }
+    fun getNavModeCtrlHoldEnabled(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.navModeCtrlHoldEnabled)
 
     /**
      * Sets whether holding Ctrl should use Nav Mode mappings in text fields.
      */
     fun setNavModeCtrlHoldEnabled(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_NAV_MODE_CTRL_HOLD_ENABLED, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.navModeCtrlHoldEnabled, enabled)
     }
     
     /**
@@ -4936,11 +4337,9 @@ object SettingsManager {
         }
         
         try {
-            val inputStream: InputStream = context.assets.open("common/ctrl/$NAV_MODE_MAPPINGS_FILE_NAME")
-            val outputStream = FileOutputStream(mappingsFile)
-            inputStream.copyTo(outputStream)
-            inputStream.close()
-            outputStream.close()
+            mappingsFile.writeSettingsFileAtomically { output ->
+                context.assets.open("common/ctrl/$NAV_MODE_MAPPINGS_FILE_NAME").use { it.copyTo(output) }
+            }
             migrateNavModeMappingsFileIfNeeded(context)
             Log.d(TAG, "Nav mode mappings file initialized from assets")
         } catch (e: Exception) {
@@ -4992,7 +4391,7 @@ object SettingsManager {
                 )
             }
 
-            mappingsFile.writeText(jsonObject.toString())
+            mappingsFile.writeSettingsFileAtomically(jsonObject.toString())
             prefs.edit()
                 .putInt(KEY_NAV_MODE_DEFAULT_MAPPINGS_VERSION, CURRENT_NAV_MODE_DEFAULT_MAPPINGS_VERSION)
                 .putLong(KEY_NAV_MODE_MAPPINGS_UPDATED, System.currentTimeMillis())
@@ -5067,7 +4466,7 @@ object SettingsManager {
             jsonObject.put("mappings", mappingsObject)
             
             val mappingsFile = getNavModeMappingsFile(context)
-            mappingsFile.writeText(jsonObject.toString())
+            mappingsFile.writeSettingsFileAtomically(jsonObject.toString())
             
             // Update timestamp in SharedPreferences to notify the service
             getPreferences(context).edit()
@@ -5223,16 +4622,6 @@ object SettingsManager {
     fun setClicksShowKeyboardOnlyWithTextFocus(context: Context, enabled: Boolean) {
         getPreferences(context).edit()
             .putBoolean(KEY_CLICKS_SHOW_KEYBOARD_ONLY_WITH_TEXT_FOCUS, enabled)
-            .apply()
-    }
-
-    fun hasExplainedClicksBluetoothPermission(context: Context): Boolean {
-        return getPreferences(context).getBoolean(KEY_CLICKS_BLUETOOTH_PERMISSION_EXPLAINED, false)
-    }
-
-    fun setClicksBluetoothPermissionExplained(context: Context) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_CLICKS_BLUETOOTH_PERMISSION_EXPLAINED, true)
             .apply()
     }
 
@@ -5452,6 +4841,27 @@ object SettingsManager {
         getPreferences(context).edit()
             .putBoolean(KEY_ALT_ENTER_LAYOUT_SWITCH, enabled)
             .apply()
+    }
+
+    fun externalLayoutShortcutsEnabled(context: Context): Boolean =
+        getPreferences(context).getBoolean("external_layout_shortcuts", false)
+
+    fun setExternalLayoutShortcutsEnabled(context: Context, enabled: Boolean) {
+        getPreferences(context).edit().putBoolean("external_layout_shortcuts", enabled).apply()
+    }
+
+    fun nativeMacApps(context: Context): Set<String> =
+        getPreferences(context).getStringSet("native_mac_apps", null).orEmpty().toSet()
+
+    fun setNativeMacApps(context: Context, packages: Set<String>) {
+        getPreferences(context).edit().putStringSet("native_mac_apps", packages.toSet()).apply()
+    }
+
+    fun macShortcutsEnabled(context: Context): Boolean =
+        getPreferences(context).getBoolean(KEY_MAC_SHORTCUTS, false)
+
+    fun setMacShortcutsEnabled(context: Context, enabled: Boolean) {
+        getPreferences(context).edit().putBoolean(KEY_MAC_SHORTCUTS, enabled).apply()
     }
 
     /**
@@ -5798,32 +5208,23 @@ object SettingsManager {
      * @param context The context
      * @return true if SYM should auto-close, false otherwise
      */
-    fun getSymAutoClose(context: Context): Boolean {
-        return getPreferences(context).getBoolean(KEY_SYM_AUTO_CLOSE, DEFAULT_SYM_AUTO_CLOSE)
-    }
-    
+    fun getSymAutoClose(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.symAutoClose)
+
     /**
      * Sets whether SYM layout should auto-close after key press.
      * @param context The context
      * @param enabled true to enable auto-close, false to disable
      */
     fun setSymAutoClose(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_SYM_AUTO_CLOSE, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.symAutoClose, enabled)
     }
 
-    fun getSymAutoCloseOnTouch(context: Context): Boolean {
-        return getPreferences(context).getBoolean(
-            KEY_SYM_AUTO_CLOSE_ON_TOUCH,
-            DEFAULT_SYM_AUTO_CLOSE_ON_TOUCH
-        )
-    }
+    fun getSymAutoCloseOnTouch(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.symAutoCloseOnTouch)
 
     fun setSymAutoCloseOnTouch(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_SYM_AUTO_CLOSE_ON_TOUCH, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.symAutoCloseOnTouch, enabled)
     }
 
     /** Whether SYM closes after typing a symbol: a [touch] on screen also needs the touch option. */
@@ -6293,9 +5694,8 @@ object SettingsManager {
             staticVariationsAlt.forEach { altArray.put(it) }
             jsonObject.put("staticVariationsAlt", altArray)
 
-            FileOutputStream(getVariationsFile(context)).use { outputStream ->
-                outputStream.write(jsonObject.toString(2).toByteArray())
-            }
+            getVariationsFile(context).writeSettingsFileAtomically(jsonObject.toString(2))
+            rocks.pkb.plektra.data.variation.VariationRepository.invalidateCache()
         } catch (e: Exception) {
             Log.e(TAG, "Error saving static variation rows", e)
         }
@@ -6309,7 +5709,9 @@ object SettingsManager {
         variations: Map<String, List<String>>,
         staticVariations: List<String>? = null,
         staticVariationsShift: List<String>? = null,
-        staticVariationsAlt: List<String>? = null
+        staticVariationsAlt: List<String>? = null,
+        clearedLayoutOverrideLayout: String? = null,
+        clearedLayoutOverrideLetter: String? = null
     ): Unit = keyboardSourceChange(context) {
         try {
             val variationsObject = JSONObject()
@@ -6328,6 +5730,17 @@ object SettingsManager {
                 JSONObject()
             }
             jsonObject.put("variations", variationsObject)
+
+            if (!clearedLayoutOverrideLayout.isNullOrBlank() &&
+                clearedLayoutOverrideLetter != null &&
+                clearedLayoutOverrideLetter.length == 1
+            ) {
+                val layoutOverridesRoot = jsonObject.optJSONObject("layoutVariationOverrides")
+                    ?: JSONObject().also { jsonObject.put("layoutVariationOverrides", it) }
+                val layoutObject = layoutOverridesRoot.optJSONObject(clearedLayoutOverrideLayout)
+                    ?: JSONObject().also { layoutOverridesRoot.put(clearedLayoutOverrideLayout, it) }
+                layoutObject.put(clearedLayoutOverrideLetter, org.json.JSONArray())
+            }
 
             // Preserve/update staticVariations
             if (staticVariations != null) {
@@ -6350,9 +5763,8 @@ object SettingsManager {
                 jsonObject.put("staticVariationsAlt", staticArray)
             }
             
-            FileOutputStream(getVariationsFile(context)).use { outputStream ->
-                outputStream.write(jsonObject.toString(2).toByteArray(Charsets.UTF_8))
-            }
+            getVariationsFile(context).writeSettingsFileAtomically(jsonObject.toString(2))
+            rocks.pkb.plektra.data.variation.VariationRepository.invalidateCache()
             
             notifyVariationsUpdated(context)
             
@@ -6369,9 +5781,8 @@ object SettingsManager {
             staticVariations.forEach { staticArray.put(it) }
             jsonObject.put("staticVariations", staticArray)
 
-            FileOutputStream(getVariationsFile(context)).use { outputStream ->
-                outputStream.write(jsonObject.toString(2).toByteArray(Charsets.UTF_8))
-            }
+            getVariationsFile(context).writeSettingsFileAtomically(jsonObject.toString(2))
+            rocks.pkb.plektra.data.variation.VariationRepository.invalidateCache()
 
             notifyVariationsUpdated(context)
             Log.d(TAG, "Static variation base preset saved to ${getVariationsFile(context).absolutePath}")
@@ -6386,11 +5797,10 @@ object SettingsManager {
     fun resetVariationsToDefault(context: Context): Unit = keyboardSourceChange(context) {
         try {
             val variationsFile = getVariationsFile(context)
-            val inputStream = context.assets.open("common/variations/defaultvariations.json")
-            FileOutputStream(variationsFile).use { outputStream ->
-                inputStream.copyTo(outputStream)
+            variationsFile.writeSettingsFileAtomically { output ->
+                context.assets.open("common/variations/defaultvariations.json").use { it.copyTo(output) }
             }
-            inputStream.close()
+            rocks.pkb.plektra.data.variation.VariationRepository.invalidateCache()
             
             notifyVariationsUpdated(context)
             
@@ -6411,6 +5821,7 @@ object SettingsManager {
      * Touch the variations_updated flag so the IME reloads variations/static bar content.
      */
     fun notifyVariationsUpdated(context: Context) {
+        rocks.pkb.plektra.data.variation.VariationRepository.invalidateCache()
         getPreferences(context).edit()
             .putLong(KEY_VARIATIONS_UPDATED, System.currentTimeMillis())
             .apply()
@@ -6418,6 +5829,7 @@ object SettingsManager {
 
     // Custom Input Styles (Additional Subtypes)
     private const val KEY_CUSTOM_INPUT_STYLES = "custom_input_styles"
+    internal const val KEY_WRITING_LANGUAGES = "writing_languages_by_input_style"
     private const val KEY_INPUT_STYLE_SUGGESTION_LOCALES = "input_style_suggestion_locales"
     private const val KEY_HIDDEN_SYSTEM_INPUT_STYLES = "hidden_system_input_styles"
 
@@ -6463,14 +5875,22 @@ object SettingsManager {
         return hiddenSystemInputStyleKeys(context).contains(inputStyleKey(locale, layout))
     }
 
-    fun isSubtypeInputStyleHidden(context: Context, locale: String, layout: String, additional: Boolean): Boolean {
-        if (isSystemInputStyleHidden(context, locale, layout)) return true
-        if (additional) return false
-        // Android can implicitly enable another regional base subtype for the same system language.
-        val language = normalizeSuggestionLocaleTag(locale).substringBefore('-').lowercase(java.util.Locale.ROOT)
-        return hiddenSystemInputStyleKeys(context).any { key ->
-            key.substringAfter(':') == layout.trim() &&
-                key.substringBefore(':').substringBefore('-').lowercase(java.util.Locale.ROOT) == language
+    fun isSubtypeInputStyleHidden(context: Context, locale: String, layout: String, additional: Boolean): Boolean =
+        hiddenSubtypeFilter(context)(locale, layout, additional)
+
+    /** Use one consistent list for the subtypes of this picker or shortcut press. */
+    internal fun hiddenSubtypeFilter(context: Context): (String, String, Boolean) -> Boolean {
+        val hidden = hiddenSystemInputStyleKeys(context)
+        return fun(locale: String, layout: String, additional: Boolean): Boolean {
+            if (hidden.isEmpty()) return false
+            if (inputStyleKey(locale, layout) in hidden) return true
+            if (additional) return false
+            // Android can implicitly enable another regional base subtype for the same language.
+            val language = normalizeSuggestionLocaleTag(locale).substringBefore('-').lowercase(java.util.Locale.ROOT)
+            return hidden.any { key ->
+                key.substringAfter(':') == layout.trim() &&
+                    key.substringBefore(':').substringBefore('-').lowercase(java.util.Locale.ROOT) == language
+            }
         }
     }
 
@@ -6542,11 +5962,20 @@ object SettingsManager {
         }.distinct()
     }
 
+    // A writing language may differ from the keyboard's physical layout and app locale.
+    internal fun primaryWritingLanguage(context: Context, locale: String, layout: String): String {
+        val key = inputStyleSuggestionKey(locale, layout)
+        val choices = getPreferences(context).getString(KEY_WRITING_LANGUAGES, null) ?: return locale
+        return runCatching { org.json.JSONObject(choices).optString(key) }
+            .getOrNull()?.takeIf { it.isNotBlank() } ?: locale
+    }
+
     fun setAdditionalSuggestionLocalesForInputStyle(
         context: Context,
         locale: String,
         layout: String,
-        locales: List<String>
+        locales: List<String>,
+        primary: String? = null
     ) {
         val prefs = getPreferences(context)
         val root = try {
@@ -6559,14 +5988,22 @@ object SettingsManager {
             .map { normalizeSuggestionLocaleTag(it) }
             .filter { it.isNotBlank() }
             .distinct()
-        if (normalized.isEmpty()) {
+        if (normalized.isEmpty() && primary == null) {
             root.remove(key)
         } else {
             val array = org.json.JSONArray()
             normalized.forEach { array.put(it) }
             root.put(key, array)
         }
+        val primaryChoices = runCatching { org.json.JSONObject(prefs.getString(KEY_WRITING_LANGUAGES, null) ?: "{}") }
+            .getOrElse { org.json.JSONObject() }
+        if (primary == null || primary == normalizeSuggestionLocaleTag(locale).substringBefore('-')) {
+            primaryChoices.remove(key)
+        } else {
+            primaryChoices.put(key, primary)
+        }
         prefs.edit()
+            .putString(KEY_WRITING_LANGUAGES, primaryChoices.toString())
             .putString(KEY_INPUT_STYLE_SUGGESTION_LOCALES, root.toString())
             .apply()
     }
@@ -6576,16 +6013,12 @@ object SettingsManager {
         locale: String,
         layout: String
     ) {
+        setAdditionalSuggestionLocalesForInputStyle(context, locale, layout, emptyList())
+    }
+
+    internal fun hasWritingPreferences(context: Context): Boolean {
         val prefs = getPreferences(context)
-        val root = try {
-            org.json.JSONObject(prefs.getString(KEY_INPUT_STYLE_SUGGESTION_LOCALES, null) ?: "{}")
-        } catch (_: Exception) {
-            return
-        }
-        root.remove(inputStyleSuggestionKey(locale, layout))
-        prefs.edit()
-            .putString(KEY_INPUT_STYLE_SUGGESTION_LOCALES, root.toString())
-            .apply()
+        return prefs.contains(KEY_INPUT_STYLE_SUGGESTION_LOCALES) || prefs.contains(KEY_CUSTOM_INPUT_STYLES)
     }
 
     private fun inputStyleSuggestionKey(locale: String, layout: String): String {
@@ -6878,10 +6311,10 @@ object SettingsManager {
      * only when there are none.
      */
     fun getSharedRowVariationsFirst(context: Context): Boolean =
-        getPreferences(context).getBoolean(KEY_SHARED_ROW_VARIATIONS_FIRST, DEFAULT_SHARED_ROW_VARIATIONS_FIRST)
+        settingsEngine(context).get(PlektraSettingsCatalog.sharedRowVariationsFirst)
 
     fun setSharedRowVariationsFirst(context: Context, enabled: Boolean) {
-        getPreferences(context).edit().putBoolean(KEY_SHARED_ROW_VARIATIONS_FIRST, enabled).apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.sharedRowVariationsFirst, enabled)
     }
 
     fun getDefaultKeyboardBarProfile(slim: Boolean): KeyboardBarProfile = KeyboardBarProfile(
@@ -6901,8 +6334,21 @@ object SettingsManager {
         )
     }
 
-    fun setModifierIndicators(context: Context, indicators: Set<String>) {
+    internal fun hasExplicitBottomIndicator(context: Context): Boolean {
+        val prefs = getPreferences(context)
+        return prefs.getBoolean(KEY_BOTTOM_INDICATOR_EXPLICIT, prefs.contains(KEY_MODIFIER_INDICATOR_MODE))
+    }
+
+    internal fun resetModifierIndicators(context: Context) {
         getPreferences(context).edit()
+            .remove(KEY_MODIFIER_INDICATOR_MODE)
+            .remove(KEY_BOTTOM_INDICATOR_EXPLICIT)
+            .apply()
+    }
+
+    fun setModifierIndicators(context: Context, indicators: Set<String>, bottomExplicit: Boolean = true) {
+        getPreferences(context).edit()
+            .putBoolean(KEY_BOTTOM_INDICATOR_EXPLICIT, bottomExplicit)
             .putString(KEY_MODIFIER_INDICATOR_MODE, encodeModifierIndicators(normalizeModifierIndicators(indicators)))
             .apply()
     }
@@ -6933,18 +6379,14 @@ object SettingsManager {
     /**
      * Returns whether the active modifier is shown as a label beside the text cursor.
      */
-    fun getCaretModifierBadgeEnabled(context: Context): Boolean {
-        return getPreferences(context)
-            .getBoolean(KEY_CARET_MODIFIER_BADGE, DEFAULT_CARET_MODIFIER_BADGE)
-    }
+    fun getCaretModifierBadgeEnabled(context: Context): Boolean =
+        settingsEngine(context).get(PlektraSettingsCatalog.caretModifierBadge)
 
     /**
      * Shows or hides the modifier label beside the text cursor.
      */
     fun setCaretModifierBadgeEnabled(context: Context, enabled: Boolean) {
-        getPreferences(context).edit()
-            .putBoolean(KEY_CARET_MODIFIER_BADGE, enabled)
-            .apply()
+        settingsEngine(context).set(PlektraSettingsCatalog.caretModifierBadge, enabled)
     }
 
     fun getCaretBadgeCustomColors(context: Context): Boolean =

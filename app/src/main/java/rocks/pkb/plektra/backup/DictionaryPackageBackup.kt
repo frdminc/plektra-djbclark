@@ -56,7 +56,11 @@ internal object DictionaryPackageBackup {
             for (i in 0 until values.length()) required.add(values.getString(i).replace('_', '-').substringBefore('-').lowercase())
         }
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
-        imm?.currentInputMethodSubtype?.locale?.replace('_', '-')?.substringBefore('-')?.let(required::add)
+        imm?.currentInputMethodSubtype?.let { subtype ->
+            val tag = subtype.languageTag.takeIf { it.isNotBlank() }
+                ?: @Suppress("DEPRECATION") subtype.locale
+            tag.replace('_', '-').substringBefore('-').takeIf { it.isNotBlank() }?.let(required::add)
+        }
         required.forEach { language ->
             val name = "${language}_base.dict"
             val pack = catalog[name]
@@ -96,22 +100,20 @@ internal object DictionaryPackageBackup {
         }
     }
 
-    fun missing(context: Context, root: File): List<String> = references(root).filter { reference ->
-        val name = reference.getString("filename")
-        val expected = reference.getString("sha256")
-        val local = File(context.filesDir, "$DIRECTORY/$name")
-        if (local.exists()) hash(local) != expected else {
-            val bundled = context.assets.list("common/dictionaries_serialized").orEmpty().contains(name)
-            if (!bundled) true else context.assets.open("common/dictionaries_serialized/$name").use { input ->
-                val sha = MessageDigest.getInstance("SHA-256")
-                val buffer = ByteArray(8192)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    sha.update(buffer, 0, count)
-                }
-                sha.digest().joinToString("") { "%02x".format(it) } != expected
+    fun missing(context: Context, root: File): List<String> {
+        val bundledFiles = context.assets.list("common/dictionaries_serialized").orEmpty().toSet()
+        val catalogByFile = DictionaryRepositoryManager.offlineCatalog(context).items.associateBy { it.filename }
+        return references(root).filter { reference ->
+            val name = reference.getString("filename")
+            val id = reference.getString("id")
+            val expected = reference.getString("sha256")
+            val local = File(context.filesDir, "$DIRECTORY/$name")
+            if (local.exists()) {
+                hash(local) != expected
+            } else {
+                val bundledId = catalogByFile[name]?.id ?: name.removeSuffix(".dict")
+                !(name in bundledFiles && id == bundledId)
             }
-        }
-    }.map { it.getString("filename").removeSuffix("_base.dict") }
+        }.map { it.getString("filename").removeSuffix("_base.dict") }
+    }
 }

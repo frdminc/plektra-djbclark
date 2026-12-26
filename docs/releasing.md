@@ -1,9 +1,9 @@
 # Releasing
 
-Plektra uses calendar versions.
+Use [local release preparation](release-preparation.md) for a matched pair and [F-Droid verification](fdroid.md) for automatic updates. Plektra uses calendar versions.
 
 - Stable: `YY.MM`, for example `26.10`
-- Stable correction: `YY.MM.N`, for example `26.10.1`
+- Stable tag: `vYY.MM`, for example `v26.10`
 - Nightly: `YY.MM-nightly.DD.HHmmssZ`
 - Nightly tag: `nightly/vYY.MM-nightly.DD.HHmmssZ`
 
@@ -49,7 +49,7 @@ Both RSA4096 upload keys were generated on the maintainer's YK1 token:
 | Stable | `83` | Once per session | Every signature |
 | Nightly | `84` | Never | Never |
 
-Nightly can sign unattended on the local Mac while the token is connected.
+The Nightly upload key can sign unattended while the token is connected.
 Stable requires the maintainer's PIN and physical touch. The private keys remain
 on the token. Existing APK signing keys retain their original policies.
 
@@ -60,39 +60,50 @@ expected token and certificate when configuring bundle signing; do not rely on
 a fixed PKCS#11 slot index. The bundle-signing helper uses these identities; each channel is registered in
 Play by its first signed bundle upload.
 
-Read the current tracks and bundles:
+### Preparing drafts for the two test tracks
+
+Use the [paired release workflow](release-preparation.md) to prepare and sign both channels
+with a shared UTC build timestamp. Use that same timestamp below. Stable and Nightly have
+separate service accounts, upload keys and Play packages. The manual GitHub workflow
+builds unsigned verification artifacts only.
+
+Read tracks and bundles with `uv run --script scripts/play-release.py --channel stable status`
+or the same command with `--channel nightly`. The helper reuses a tracked edit if available.
+Otherwise it creates and discards a temporary read edit. Use one release workstation at a time.
+Opening a new edit with the same account on a different machine can invalidate an existing edit.
+
+Preview both closed-test drafts together. The script verifies both signed bundles against
+the clean checkout, build plan, packages, version codes, upload certificates and digests.
+Each notes file in `.github/release-templates/play-{stable,nightly}.json` maps language
+codes to text of at most 500 characters.
 
 ```sh
-uv run --script scripts/play-release.py --channel nightly status
-uv run --script scripts/play-release.py --channel stable status
+uv run --script scripts/play-release.py pair 26.12 --timestamp "$stamp" --track alpha
 ```
 
-This creates a temporary API edit to read the app's state, then discards that
-edit. It does not commit app changes.
+By default both packages use the same test track. To keep Nightly on the
+internal track while Stable uses closed testing, add `--nightly-track internal`
+to both preview and execution. Inspect existing drafts for each package first.
+The helper preserves a populated draft belonging to another release.
 
-Prepare release notes as a JSON object mapping language codes to text, with at
-most 500 characters per language. Preview an upload without accessing Google:
+Check both plans. To prepare both **uncommitted** edits, repeat the command with
+`--execute APPROVAL`, using the printed approval hash. Changes to either plan invalidate
+the approval. Both account configurations and any pending edits are checked first.
+A failure stops the sequence and the output shows each channel's progress.
+The helper validates the test draft,
+checks the full returned track against the previous releases and the new draft, and refuses
+to replace an unrelated draft. An unexpected extra or missing release stops validation.
+It records progress
+under `~/.local/state/pkb-rocks/google-play/`. Repeating the exact command reconciles the
+remote bundle and draft before retrying an interrupted operation. The returned bundle
+digest and version code must match the signed file. An expired or invalidated edit
+remains in the local history. To explicitly discard a live edit, select the channel
+and run `discard --id EDIT_ID --execute` using the ID from its record.
 
-```sh
-uv run --script scripts/play-release.py --channel nightly upload path/to/play-nightly.aab \
-  --track alpha --name 26.10-nightly.07.214711Z --notes path/to/notes.json
-```
-
-After reviewing the bundle, account, track, notes, and SHA-256, add `--execute`
-to upload the bundle and prepare a draft test release in an API edit. The helper
-validates the edit and records it under `~/.local/state/pkb-rocks/google-play/`.
-It preserves existing releases, fills an empty draft placeholder, and refuses
-to replace a draft that already contains release information.
-
-`--channel` selects the package and matching service-account key together.
-The default remains Nightly. `play-nightly.py` is a compatibility symlink to the
-same helper, so existing Nightly commands keep working.
-
-The edit remains **uncommitted** and expires at the time reported by Google.
-Saving it to Play Console requires a separate edit commit after review. The
-helper does not submit a release for review or publish it. Do not edit the same
-app in Play Console during an API upload; console changes can invalidate API
-edits. The helper never retries a failed mutation automatically.
+Google returns an expiry time. This is a temporary [API edit](https://developers.google.com/android-publisher/edits).
+It becomes a saved Console change only after a separate commit. Changes in Play Console
+can discard it. The helper never commits the edit, submits the app for review or distributes it.
+The `play-nightly.py` symlink selects Nightly by default.
 
 ## Preparing an unsigned Nightly
 
@@ -112,6 +123,32 @@ When the relevant unit checks have already passed, `--skip-unit-tests` builds wi
 The next Nightly's user-facing notes are in [next-nightly.md](../.github/release-templates/next-nightly.md). Keep [nightly-highlights.md](../.github/release-templates/nightly-highlights.md) within F-Droid's 500-character limit. The first release's notes remain in [first-nightly.md](../.github/release-templates/first-nightly.md). Prepare a source archive from the exact release commit, extract the embedded SBOM and record SHA-256 checksums alongside the unsigned APK.
 
 Sign the reviewed APK with `scripts/sign-plektra-nightly-apk-piv.sh` in the maintainer's interactive terminal. Final verification and publication use the signed APK and its checksum. Record its exact source commit and CalVer tag in the release metadata.
+
+For a prepared two-APK Nightly directory containing `release-metadata.json` and
+`SHA256SUMS.unsigned.txt`, sign both variants in one interactive run:
+
+```sh
+python3 scripts/sign-nightly-release.py .local-work/releases/VERSION
+```
+
+The batch signer checks the prepared inputs, asks for the PIV PIN once and signs
+both APKs without additional Yes prompts. The PIN travels through memory pipes
+and is not placed in arguments, environment variables, files or logs. Touch the
+YubiKey when it requests a touch. A failed operation stops the run without an
+automatic PIN retry. Running the command again verifies and skips completed APKs.
+After both signatures pass verification, it creates `SHA256SUMS.txt`.
+
+Unsigned build helpers also check the ELF LOAD segments and ZIP alignment of all
+packaged 64-bit native libraries. The same check runs on the representative
+release APK in CI. A failing native alignment check blocks delivery.
+
+Both Nightly variants and the representative CI release also check that the
+minified APK retains ONNX Runtime's JNI constructors. During device acceptance,
+install a catalog pack and enable suggestions in the active bar profile. Record
+`adb shell dumpsys activity service <IME-component> plektra-lm` before and after a word
+and a space. Verify that the expected model is loaded and its `neuralCompletedCount`
+increases without restarting the IME. Visible suggestions alone also occur with the
+offline dictionary. Repeat without a model to verify offline typing.
 
 ## Building and signing Play bundles
 

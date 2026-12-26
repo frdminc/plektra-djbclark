@@ -1,12 +1,8 @@
 *.iml
 .gradle
 /local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
+/.idea/
+/.vscode/
 .DS_Store
 /build
 /captures
@@ -21,6 +17,7 @@ local.properties
 *.keystore
 keystore.properties
 release/keystore.properties
+/.local-work/signing/
 
 # Cursor rules (workspace-specific)
 .cursor/
@@ -55,3 +52,7 @@ __pycache__/
 # FIRERPA HITL harness: local env holds the certificate path, never the key.
 /qa/.env
 /qa/.venv
+
+# Neural model weight blobs (never commit ONNX weights to Git)
+*.onnx
+*.onnx.data

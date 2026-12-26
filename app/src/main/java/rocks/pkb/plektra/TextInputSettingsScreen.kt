@@ -43,13 +43,7 @@ fun TextInputSettingsScreen(
     onNavModeSettingsClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    var showTextExpansion by remember { mutableStateOf(settingsChild(context, "text") == "expansion") }
-    val linkedSetting = LocalSettingHighlightId.current
-    LaunchedEffect(linkedSetting) {
-        if (linkedSetting != null) {
-            showTextExpansion = linkedSetting.startsWith("text_expansion.")
-        }
-    }
+    val showTextExpansion = settingsChild(context, "text") == "expansion"
 
     var autoCapitalizeFirstLetter by remember {
         mutableStateOf(SettingsManager.getAutoCapitalizeFirstLetter(context))
@@ -127,6 +121,7 @@ fun TextInputSettingsScreen(
     var autoShowRespectAppVisibility by remember {
         mutableStateOf(SettingsManager.getAutoShowRespectAppVisibility(context))
     }
+    var searchBarWaits by remember { mutableStateOf(rocks.pkb.plektra.inputmethod.SearchBarWait.isEnabled(context)) }
 
     var experimentalSmoothCaret by remember {
         mutableStateOf(SettingsManager.getExperimentalSmoothCaret(context))
@@ -503,6 +498,18 @@ fun TextInputSettingsScreen(
                     }
                 )
             }
+            SettingsSwitchRow(
+                title = stringResource(R.string.search_bar_waits_title),
+                description = stringResource(R.string.search_bar_waits_description),
+                checked = searchBarWaits,
+                dependent = true,
+                enabled = autoShowKeyboard,
+                linkId = SettingLinkIds.TEXT_INPUT_SEARCH_BAR_WAITS,
+                onCheckedChange = { enabled ->
+                    searchBarWaits = enabled
+                    rocks.pkb.plektra.inputmethod.SearchBarWait.setEnabled(context, enabled)
+                }
+            )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 SettingsSwitchRow(
                     title = stringResource(R.string.experimental_smooth_caret_title),

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="clicks_launcher_interception_service_label">Plektra · Clicks key filter</string>
+    <string name="clicks_launcher_interception_service_label_nightly">Plektra Nightly · Clicks key filter</string>
+    <string name="clicks_filter_description">For Clicks Power Keyboard shortcuts, first agree in Plektra under Special buttons. Android can send hardware key presses from any keyboard. Plektra only remaps matching Clicks buttons and combinations.</string>
+    <string name="clicks_filter_enabled">Active. You can withdraw consent here.</string>
+    <string name="clicks_filter_disabled">Let Plektra handle special buttons before Android does.</string>
+    <string name="clicks_access_granted">Key filtering allowed</string>
+    <string name="clicks_disclosure_title">Allow key filtering?</string>
+    <string name="clicks_disclosure_body">Use the accessibility service to remap the special buttons on your Clicks Power Keyboard. Android can send key presses from all physical keyboards, including in password fields. The filter runs your actions or forwards keys to Plektra. It keeps no keystroke history and sends no input over the network.</string>
+    <string name="clicks_consent">Agree and open settings</string>
+    <string name="clicks_decline">Not now</string>
+    <string name="clicks_manage">Android settings</string>
+    <string name="clicks_revoke">Withdraw consent</string>
+    <string name="clicks_consent_error">Could not save your choice. Please try again.</string>
+    <string name="clicks_settings_unavailable">Open Accessibility in Android settings to manage the service.</string>
+    <string name="clicks_recommended_native_launcher">Restore native Tab and Alt, assign dictation to the microphone button and QuickLauncher to the red Clicks button, keep Launcher native and disable Caps Lock and Cursor Mode.</string>
+    <string name="about_privacy">Privacy policy</string>
+</resources>

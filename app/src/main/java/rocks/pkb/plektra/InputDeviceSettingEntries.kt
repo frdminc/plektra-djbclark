@@ -4,30 +4,34 @@ import rocks.pkb.plektra.backlight.KeyboardBacklightFeature
 import rocks.pkb.plektra.inputmethod.DeviceSpecific
 import rocks.pkb.plektra.inputmethod.HardwareKeyRemapRegistry
 import rocks.pkb.plektra.inputmethod.KeyRemapOption
+
+private val expansionRoute = SettingRoute(SettingsDestination.TextInput, childPages = mapOf("text" to "expansion"))
+
 /** Static rows and aggregate editors; individual user/device data is not indexed. */
 internal fun inputDeviceSettingEntries(): List<SettingEntry> = listOf(
-    SettingEntry("text_expansion.snippets.enabled", R.string.snippets_enable_title, summaryRes = R.string.snippets_title, route = SettingRoute(SettingsDestination.TextInput)),
-    SettingEntry("text_expansion.snippets.tab", R.string.expansion_tab_title, summaryRes = R.string.snippets_title, route = SettingRoute(SettingsDestination.TextInput)),
-    SettingEntry("text_expansion.snippets.enter", R.string.expansion_enter_title, summaryRes = R.string.snippets_title, route = SettingRoute(SettingsDestination.TextInput)),
-    SettingEntry("text_expansion.snippets.space", R.string.expansion_space_title, summaryRes = R.string.snippets_title, route = SettingRoute(SettingsDestination.TextInput)),
-    SettingEntry("text_expansion.snippets.prefix_space", R.string.expansion_prefix_space_title, summaryRes = R.string.snippets_title, route = SettingRoute(SettingsDestination.TextInput)),
-    SettingEntry("text_expansion.emoji.enabled", R.string.emoji_shortcodes_enable_title, route = SettingRoute(SettingsDestination.TextInput)),
-    SettingEntry("text_expansion.symbols.enabled", R.string.symbol_shortcodes_enable_title, route = SettingRoute(SettingsDestination.TextInput)),
-    SettingEntry("text_expansion.emoji_symbols.tab", R.string.expansion_tab_title, summaryRes = R.string.emoji_symbols_title, route = SettingRoute(SettingsDestination.TextInput)),
-    SettingEntry("text_expansion.emoji_symbols.enter", R.string.expansion_enter_title, summaryRes = R.string.emoji_symbols_title, route = SettingRoute(SettingsDestination.TextInput)),
-    SettingEntry("text_expansion.emoji_symbols.exact_close", R.string.emoji_symbols_close_title, summaryRes = R.string.emoji_symbols_title, route = SettingRoute(SettingsDestination.TextInput)),
-    SettingEntry("text_expansion.emoji_symbols.space", R.string.expansion_space_title, summaryRes = R.string.emoji_symbols_title, route = SettingRoute(SettingsDestination.TextInput)),
-    SettingEntry("text_expansion.emoji_symbols.prefix_space", R.string.expansion_prefix_space_title, summaryRes = R.string.emoji_symbols_title, route = SettingRoute(SettingsDestination.TextInput)),
-    SettingEntry("text_expansion.snippets.prefix", R.string.snippets_prefix_title, summaryRes = R.string.snippets_title, route = SettingRoute(SettingsDestination.TextInput)),
-    SettingEntry("text_expansion.snippets.presentation", R.string.expansion_presentation_title, summaryRes = R.string.snippets_title, route = SettingRoute(SettingsDestination.TextInput)),
-    SettingEntry("text_expansion.emoji_symbols.presentation", R.string.expansion_presentation_title, summaryRes = R.string.emoji_symbols_title, route = SettingRoute(SettingsDestination.TextInput)),
-    SettingEntry("text_expansion.snippets.manage", R.string.snippets_manage_title, summaryRes = R.string.snippets_title, route = SettingRoute(SettingsDestination.TextInput)),
+    SettingEntry("text_expansion.snippets.enabled", R.string.snippets_enable_title, summaryRes = R.string.snippets_title, route = expansionRoute),
+    SettingEntry("text_expansion.snippets.tab", R.string.expansion_tab_title, summaryRes = R.string.snippets_title, route = expansionRoute),
+    SettingEntry("text_expansion.snippets.enter", R.string.expansion_enter_title, summaryRes = R.string.snippets_title, route = expansionRoute),
+    SettingEntry("text_expansion.snippets.space", R.string.expansion_space_title, summaryRes = R.string.snippets_title, route = expansionRoute),
+    SettingEntry("text_expansion.snippets.prefix_space", R.string.expansion_prefix_space_title, summaryRes = R.string.snippets_title, route = expansionRoute),
+    SettingEntry("text_expansion.emoji.enabled", R.string.emoji_shortcodes_enable_title, route = expansionRoute),
+    SettingEntry("text_expansion.symbols.enabled", R.string.symbol_shortcodes_enable_title, route = expansionRoute),
+    SettingEntry("text_expansion.emoji_symbols.tab", R.string.expansion_tab_title, summaryRes = R.string.emoji_symbols_title, route = expansionRoute),
+    SettingEntry("text_expansion.emoji_symbols.enter", R.string.expansion_enter_title, summaryRes = R.string.emoji_symbols_title, route = expansionRoute),
+    SettingEntry("text_expansion.emoji_symbols.exact_close", R.string.emoji_symbols_close_title, summaryRes = R.string.emoji_symbols_title, route = expansionRoute),
+    SettingEntry("text_expansion.emoji_symbols.space", R.string.expansion_space_title, summaryRes = R.string.emoji_symbols_title, route = expansionRoute),
+    SettingEntry("text_expansion.emoji_symbols.prefix_space", R.string.expansion_prefix_space_title, summaryRes = R.string.emoji_symbols_title, route = expansionRoute),
+    SettingEntry("text_expansion.snippets.prefix", R.string.snippets_prefix_title, summaryRes = R.string.snippets_title, route = expansionRoute),
+    SettingEntry("text_expansion.snippets.presentation", R.string.expansion_presentation_title, summaryRes = R.string.snippets_title, route = expansionRoute),
+    SettingEntry("text_expansion.emoji_symbols.presentation", R.string.expansion_presentation_title, summaryRes = R.string.emoji_symbols_title, route = expansionRoute),
+    SettingEntry("text_expansion.snippets.manage", R.string.snippets_manage_title, summaryRes = R.string.snippets_title, route = expansionRoute),
     SettingEntry("on_screen.number_row", R.string.software_keyboard_number_row_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.OnScreen)),
     SettingEntry("on_screen.emoji_page_in_cycle", R.string.software_keyboard_emoji_page_in_cycle_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.OnScreen)),
     SettingEntry("on_screen.hardware_keypad_auto_open", R.string.hardware_keypad_auto_open_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.OnScreen)),
     SettingEntry("on_screen.left_modifier", R.string.software_keyboard_left_modifier_key_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.OnScreen)),
     SettingEntry("on_screen.right_modifier", R.string.software_keyboard_right_modifier_key_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.OnScreen)),
     SettingEntry("on_screen.nearest_key_touch", R.string.software_keyboard_nearest_key_touch_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.OnScreen)),
+    SettingEntry("on_screen.key_correction", R.string.software_keyboard_key_correction_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.OnScreen)),
     SettingEntry("on_screen.layer_popup", R.string.software_keyboard_long_press_layer_popup_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.OnScreen)),
     SettingEntry("on_screen.layer_popup_below", R.string.software_keyboard_long_press_layer_popup_below_key_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.OnScreen), unavailableFallbackId = "on_screen.layer_popup", availabilityCheck = { SettingsManager.getSoftwareKeyboardLongPressLayerPopupEnabled(it) }),
     SettingEntry("on_screen.ctrl_shortcut_display", R.string.software_ctrl_shortcut_display_title, R.string.software_ctrl_shortcut_display_description, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.OnScreen)),
@@ -39,6 +43,7 @@ internal fun inputDeviceSettingEntries(): List<SettingEntry> = listOf(
     SettingEntry("hardware.currency", R.string.keyboard_currency_symbol_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.BuiltIn)),
     SettingEntry("hardware.keyboard_backlight_follows_display", R.string.keyboard_backlight_follows_display_title, summaryRes = R.string.keyboard_backlight_section_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.BuiltIn), availabilityCheck = { KeyboardBacklightFeature.isOffered(it) }),
     SettingEntry("hardware.alt_editor", R.string.alt_key_editor_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.BuiltIn)),
+    SettingEntry(SettingLinkIds.DEVICE_SYM_LAYER, R.string.device_sym_layer_title, route = SettingRoute(SettingsDestination.DeviceSymLayerEditor)),
     SettingEntry("clicks.number_row_repeat", R.string.clicks_number_row_repeat_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.PowerKeyboard)),
     SettingEntry("clicks.sticky_alt", R.string.clicks_sticky_alt_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.PowerKeyboard)),
     SettingEntry("clicks.sticky_shift", R.string.clicks_sticky_shift_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.PowerKeyboard)),
@@ -58,6 +63,16 @@ internal fun inputDeviceSettingEntries(): List<SettingEntry> = listOf(
     SettingEntry("clicks.button_bindings", R.string.clicks_button_bindings_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.PowerKeyboard)),
     SettingEntry("clicks.number_row", R.string.clicks_number_row_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.PowerKeyboard)),
     SettingEntry("clicks.host_slots", R.string.clicks_host_slots_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.PowerKeyboard)),
+    SettingEntry(SettingLinkIds.LAUNCHER_FILTER, R.string.consent_launcher_title, R.string.consent_launcher_summary,
+        route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.ExternalKeyboards)),
+    SettingEntry(SettingLinkIds.CLICKS_BLUETOOTH, R.string.clicks_device_status_title, R.string.clicks_bluetooth_permission_description,
+        route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.PowerKeyboard)),
+    SettingEntry(SettingLinkIds.MAC_SHORTCUTS, R.string.mac_shortcuts_title, R.string.mac_shortcuts_summary, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.ExternalKeyboards)),
+    SettingEntry(SettingLinkIds.NATIVE_MAC_APPS, R.string.native_mac_apps_title, R.string.native_mac_apps_summary, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.ExternalKeyboards)),
+    SettingEntry(SettingLinkIds.EXTERNAL_LAYOUT_SHORTCUTS, R.string.external_layout_shortcuts_title, R.string.external_layout_shortcuts_summary, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.ExternalKeyboards)),
+    SettingEntry(SettingLinkIds.MAC_COMMAND_ACCESS, R.string.mac_command_title, R.string.mac_command_summary, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.ExternalKeyboards)),
+    SettingEntry(SettingLinkIds.EXTERNAL_KEYBOARD_TEST, R.string.mac_test_title, R.string.mac_test_summary, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.ExternalKeyboards)),
+    SettingEntry(SettingLinkIds.CLICKS_KEY_FILTER, R.string.clicks_launcher_interception_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.PowerKeyboard)),
     SettingEntry("clicks.buttons.launcher_button", R.string.clicks_launcher_button_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.PowerKeyboard)),
     SettingEntry("clicks.buttons.red_button", R.string.clicks_red_button_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.PowerKeyboard)),
     SettingEntry("clicks.buttons.alt_button", R.string.clicks_alt_button_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.PowerKeyboard)),
@@ -66,8 +81,8 @@ internal fun inputDeviceSettingEntries(): List<SettingEntry> = listOf(
     SettingEntry("clicks.release_order", R.string.clicks_release_order_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.PowerKeyboard)),
     // Sym+C/V/X/A edit shortcuts toggle
     SettingEntry("sym.edit_shortcuts", R.string.sym_edit_shortcuts_title, route = SettingRoute(SettingsDestination.Modifiers, symCustomization = true)),
-    SettingEntry("sym.auto_close", R.string.sym_auto_close_title, route = SettingRoute(SettingsDestination.Modifiers, symCustomization = true)),
-    SettingEntry("sym.auto_close_touch", R.string.sym_auto_close_touch_title, route = SettingRoute(SettingsDestination.Modifiers, symCustomization = true)),
+    SettingEntry(SettingLinkIds.SYM_AUTO_CLOSE, R.string.sym_auto_close_title, route = SettingRoute(SettingsDestination.Modifiers, symCustomization = true)),
+    SettingEntry(SettingLinkIds.SYM_AUTO_CLOSE_TOUCH, R.string.sym_auto_close_touch_title, route = SettingRoute(SettingsDestination.Modifiers, symCustomization = true)),
     SettingEntry("sym.emoji_height", R.string.emoji_picker_expanded_height_title, route = SettingRoute(SettingsDestination.Modifiers, symCustomization = true)),
     SettingEntry("sym.emoji_picker_stays_open", R.string.emoji_picker_stays_open_title, route = SettingRoute(SettingsDestination.Modifiers, symCustomization = true)),
     SettingEntry("sym.emoji_style", R.string.emoji_style_title, route = SettingRoute(SettingsDestination.Modifiers, symCustomization = true)),
@@ -79,7 +94,10 @@ internal fun inputDeviceSettingEntries(): List<SettingEntry> = listOf(
     SettingEntry("sym.pages", R.string.sym_swap_pages_title, route = SettingRoute(SettingsDestination.Modifiers, symCustomization = true)),
     SettingEntry("clicks.charging_reserve", R.string.clicks_charging_reserve_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.PowerKeyboard)),
     SettingEntry("clicks.manual_wireless_charging", R.string.clicks_manual_wireless_charging_title, route = SettingRoute(SettingsDestination.KeyboardsDevices, keyboardsDevicesDestination = KeyboardsDevicesDestination.PowerKeyboard)),
-).filter { BuildConfig.ENABLE_ACCESSIBILITY_SERVICE || it.id != "clicks.buttons.launcher_button" } +
+).filter {
+    BuildConfig.ENABLE_ACCESSIBILITY_SERVICE ||
+        (it.id != SettingLinkIds.LAUNCHER_FILTER && it.id != SettingLinkIds.MAC_COMMAND_ACCESS && it.id != "clicks.buttons.launcher_button" && it.id != SettingLinkIds.CLICKS_KEY_FILTER)
+} +
     HardwareKeyRemapRegistry.options.map { option ->
         SettingEntry(
             keyRemapSettingId(option),

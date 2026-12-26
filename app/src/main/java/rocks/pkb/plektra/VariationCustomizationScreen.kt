@@ -102,6 +102,7 @@ fun VariationCustomizationScreen(
     var globalVariationLayoutOverride by remember {
         mutableStateOf(SettingsManager.getGlobalVariationLayoutOverride(context))
     }
+    val effectiveLayoutName = globalVariationLayoutOverride?.takeIf { it.isNotBlank() } ?: activeLayoutName
     var variations by remember(activeLayoutName) {
         val repoVariations = VariationRepository.loadVariations(
             assets = context.assets,
@@ -200,7 +201,7 @@ fun VariationCustomizationScreen(
                     Icon(
                         imageVector = Icons.Filled.TextFields,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = SettingsColors.icon(),
                         modifier = Modifier.size(24.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -533,7 +534,9 @@ fun VariationCustomizationScreen(
                                     variations = updatedMap,
                                     staticVariations = staticVariations,
                                     staticVariationsShift = staticVariationsShift,
-                                    staticVariationsAlt = staticVariationsAlt
+                                    staticVariationsAlt = staticVariationsAlt,
+                                    clearedLayoutOverrideLayout = effectiveLayoutName,
+                                    clearedLayoutOverrideLetter = letterStr
                                 )
                             }
                         }
@@ -575,7 +578,9 @@ fun VariationCustomizationScreen(
                     variations = variations,
                     staticVariations = staticVariations,
                     staticVariationsShift = staticVariationsShift,
-                    staticVariationsAlt = staticVariationsAlt
+                    staticVariationsAlt = staticVariationsAlt,
+                    clearedLayoutOverrideLayout = effectiveLayoutName,
+                    clearedLayoutOverrideLetter = letterKey
                 )
             },
             onDismiss = {

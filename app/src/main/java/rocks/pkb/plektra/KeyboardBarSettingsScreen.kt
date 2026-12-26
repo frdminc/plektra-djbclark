@@ -6,6 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.RoundedCorner
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.foundation.clickable
@@ -69,11 +70,11 @@ internal fun KeyboardBarSettingsScreen(
     var suggestionsEnabled by remember { mutableStateOf(SettingsManager.getSuggestionsEnabled(context)) }
     var suggestionsBold by remember { mutableStateOf(SettingsManager.getSuggestionsBold(context)) }
     var showOnLauncher by remember { mutableStateOf(SettingsManager.getShowKeyboardBarOnLauncher(context)) }
-    var hideImeCaptionBar by remember { mutableStateOf(SettingsManager.getHideImeCaptionBar(context)) }
     var imeSwitcherInBar by remember { mutableStateOf(SettingsManager.getImeSwitcherInBar(context)) }
     var hiddenAppCount by remember { mutableStateOf(SettingsManager.getKeyboardBarHiddenPackages(context).size) }
     var hardwareOnly by remember { mutableStateOf(SettingsManager.getHardwareOnlyMode(context)) }
     var hardwareOnlyConfirmation by remember { mutableStateOf(false) }
+    var softwareIndicators by remember { mutableStateOf(KeyboardBarConfiguration.read(context, software = true)) }
     var indicators by remember { mutableStateOf(SettingsManager.getModifierIndicators(context)) }
     var variationsVisible by remember {
         mutableStateOf(SettingsManager.areStatusBarVariationsEnabled(context))
@@ -101,11 +102,18 @@ internal fun KeyboardBarSettingsScreen(
     var slimProfile by remember { mutableStateOf(KeyboardBarConfiguration.read(context).slimProfile) }
     var arrangement by remember { mutableStateOf(KeyboardBarConfiguration.read(context).arrangement) }
     var slimActive by remember { mutableStateOf(SettingsManager.getSlimModeActive(context)) }
+    val requestedSetting = LocalSettingHighlightId.current
+    LaunchedEffect(requestedSetting, LocalSettingLinkSerial.current) {
+        if (requestedSetting == SettingLinkIds.AUTO_CORRECTION_SUGGESTIONS) {
+            editorMode = if (slimActive) KeyboardBarEditorMode.Slim else KeyboardBarEditorMode.Normal
+        }
+    }
     DisposableEffect(context) {
         val preferences = SettingsManager.getPreferences(context)
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             slimActive = SettingsManager.getSlimModeActive(context)
             val config = KeyboardBarConfiguration.read(context)
+            softwareIndicators = KeyboardBarConfiguration.read(context, software = true)
             slimProfile = config.slimProfile
             arrangement = config.arrangement
             suggestionsEnabled = config.suggestions
@@ -126,9 +134,15 @@ internal fun KeyboardBarSettingsScreen(
     val editingSlim = editorMode == KeyboardBarEditorMode.Slim
     val displayedSuggestions = if (editingSlim) slimProfile.suggestions else suggestionsEnabled
     val displayedActions = if (editingSlim) slimProfile.actions else variationsVisible
-    fun saveSlim(profile: KeyboardBarProfile) {
+    val hardwareStrip = if (editingSlim) slimProfile.bottomIndicators
+        else SettingsManager.MODIFIER_INDICATOR_BOTTOM_STRIP in indicators
+    val stripDescription = if (hardwareStrip && !softwareIndicators.presentation(editingSlim).bottomIndicators)
+        stringResource(R.string.hardware_only_mode_title) else null
+    fun saveSlim(profile: KeyboardBarProfile, reset: Boolean = false) {
+        val changed = slimProfile.bottomIndicators != profile.bottomIndicators
+        KeyboardBarConfiguration.setSlimProfile(context, profile,
+            bottomExplicit = !reset && (changed || softwareIndicators.slimProfile.bottomIndicators))
         slimProfile = profile
-        KeyboardBarConfiguration.setSlimProfile(context, profile)
     }
 
     fun setIndicator(id: String, enabled: Boolean) {
@@ -138,7 +152,9 @@ internal fun KeyboardBarSettingsScreen(
             else -> slimProfile.copy(inlineIndicators = enabled)
         }) else {
             indicators = if (enabled) indicators + id else indicators - id
-            SettingsManager.setModifierIndicators(context, indicators)
+            SettingsManager.setModifierIndicators(context, indicators,
+                bottomExplicit = id == SettingsManager.MODIFIER_INDICATOR_BOTTOM_STRIP ||
+                    SettingsManager.hasExplicitBottomIndicator(context))
         }
     }
 
@@ -231,8 +247,7 @@ internal fun KeyboardBarSettingsScreen(
                 else { variationsVisible = it; SettingsManager.setStatusBarVariationsEnabled(context, it) }
             }
             KeyboardBarCheckRow(stringResource(R.string.modifier_indicators_bottom_strip),
-                if (editingSlim) slimProfile.bottomIndicators else SettingsManager.MODIFIER_INDICATOR_BOTTOM_STRIP in indicators,
-                SettingLinkIds.MODIFIERS_INDICATOR_BOTTOM_STRIP) { enabled ->
+                hardwareStrip, SettingLinkIds.KEYBOARD_THEME_TOGGLE_SHOW_LEDS, stripDescription) { enabled ->
                 setIndicator(SettingsManager.MODIFIER_INDICATOR_BOTTOM_STRIP, enabled)
             }
             KeyboardTextScaleSettingsCard()
@@ -263,11 +278,7 @@ internal fun KeyboardBarSettingsScreen(
                 openSettingsChild(context, "customization", "KeyboardBarVariations")
             }
             if (ImeCaptionBarSettings.canControlCaptionBar()) {
-                KeyboardBarCheckRow(stringResource(R.string.keyboard_bar_hide_ime_caption_bar), hideImeCaptionBar,
-                    SettingLinkIds.KEYBOARD_BAR_HIDE_IME_CAPTION, stringResource(R.string.keyboard_bar_hide_ime_caption_bar_description)) {
-                    hideImeCaptionBar = it
-                    SettingsManager.setHideImeCaptionBar(context, it)
-                }
+                ImeCaptionBarChoiceRow()
             }
             KeyboardBarCheckRow(stringResource(R.string.keyboard_bar_ime_switcher_in_bar), imeSwitcherInBar,
                 "keyboard_bar.ime_switcher_in_bar", stringResource(R.string.keyboard_bar_ime_switcher_in_bar_description)) {
@@ -278,6 +289,7 @@ internal fun KeyboardBarSettingsScreen(
                 stringResource(R.string.keyboard_bar_system_controls_description), SettingLinkIds.KEYBOARD_BAR_SYSTEM_CONTROLS) {
                 ImeCaptionBarSettings.open(context)
             }
+            KeyboardBarContourRows()
             SettingsSectionDivider(stringResource(R.string.keyboard_bar_visibility_section))
             KeyboardBarCheckRow(stringResource(R.string.hardware_only_mode_title), hardwareOnly,
                 SettingLinkIds.KEYBOARD_BAR_HARDWARE_ONLY, stringResource(R.string.hardware_only_mode_description)) { enabled ->
@@ -326,8 +338,12 @@ internal fun KeyboardBarSettingsScreen(
                     else -> slimProfile.inlineIndicators
                 }
                 KeyboardBarCheckRow(stringResource(label), checked, "modifiers.indicator_$id",
-                    description = if (id == SettingsManager.MODIFIER_INDICATOR_STATUS_BAR && !displayedSuggestions)
-                        stringResource(R.string.keyboard_bar_requires_suggestions) else null,
+                    description = when {
+                        id == SettingsManager.MODIFIER_INDICATOR_BOTTOM_STRIP -> stripDescription
+                        id == SettingsManager.MODIFIER_INDICATOR_STATUS_BAR && !displayedSuggestions ->
+                            stringResource(R.string.keyboard_bar_requires_suggestions)
+                        else -> null
+                    },
                     enabled = id != SettingsManager.MODIFIER_INDICATOR_STATUS_BAR || displayedSuggestions) { enabled ->
                     setIndicator(id, enabled)
                 }
@@ -420,13 +436,13 @@ internal fun KeyboardBarSettingsScreen(
                 if (profilesVisible) {
                     val defaults = SettingsManager.getDefaultKeyboardBarProfile(editingSlim)
                     if (page == KeyboardBarSettingsPage.Indicators) {
-                        if (editingSlim) saveSlim(slimProfile.copy(bottomIndicators = true, androidIndicators = false, inlineIndicators = false))
-                        else SettingsManager.setModifierIndicators(context, setOf(SettingsManager.MODIFIER_INDICATOR_BOTTOM_STRIP))
-                    } else if (editingSlim) saveSlim(defaults)
+                        if (editingSlim) saveSlim(slimProfile.copy(bottomIndicators = true, androidIndicators = false, inlineIndicators = false), reset = true)
+                        else SettingsManager.resetModifierIndicators(context)
+                    } else if (editingSlim) saveSlim(defaults, reset = true)
                     else {
                         SettingsManager.setSuggestionsEnabled(context, defaults.suggestions)
                         SettingsManager.setStatusBarVariationsEnabled(context, defaults.actions)
-                        SettingsManager.setModifierIndicators(context, setOf(SettingsManager.MODIFIER_INDICATOR_BOTTOM_STRIP))
+                        SettingsManager.resetModifierIndicators(context)
                     }
                 } else {
                     SettingsManager.setStatusBarSlotsLeft(context, SettingsManager.getDefaultStatusBarSlotsLeft())
@@ -472,4 +488,46 @@ private fun KeyboardBarArrangementField(value: KeyboardBarArrangement, enabled: 
 internal fun KeyboardBarNavigationRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String,
     summary: String? = null, linkId: String, onClick: () -> Unit) {
     SettingsNavigationRow(title = title, description = summary, icon = icon, linkId = linkId, onClick = onClick)
+}
+
+/**
+ * The keyboard bar's style and the Contour style's light guides, shown where the rounded display
+ * insets are on (Display geometry keeps only that calibration). Standard rows, so both layout
+ * styles match.
+ */
+@Composable
+private fun KeyboardBarContourRows() {
+    val context = LocalContext.current
+    if (!SettingsManager.getTitan2EliteRoundedCornerInsetsEnabled(context)) return
+    var barStyle by remember { mutableStateOf(SettingsManager.getKeyboardBarShell(context)) }
+    var guideSpacing by remember { mutableStateOf(SettingsManager.getContourLightGuideSpacing(context)) }
+    val styleLabels = mapOf(
+        rocks.pkb.plektra.inputmethod.bar.ContourShell.SHELL_ARC to stringResource(R.string.keyboard_bar_style_arc),
+        rocks.pkb.plektra.inputmethod.bar.ContourShell.SHELL_CONTOUR to stringResource(R.string.keyboard_bar_style_contour)
+    )
+    SettingsChoiceRow(
+        title = stringResource(R.string.keyboard_bar_style_title),
+        description = stringResource(R.string.keyboard_bar_style_description),
+        icon = Icons.Filled.RoundedCorner,
+        selected = barStyle,
+        options = styleLabels.keys.toList(),
+        label = { styleLabels.getValue(it) },
+        onSelected = { barStyle = it; SettingsManager.setKeyboardBarShell(context, it) },
+        linkId = "status_bar.contour_bar"
+    )
+    if (barStyle != rocks.pkb.plektra.inputmethod.bar.ContourShell.SHELL_CONTOUR) return
+    val spacingLabels = mapOf(
+        "compact" to stringResource(R.string.contour_spacing_compact),
+        "roomy" to stringResource(R.string.contour_spacing_roomy)
+    )
+    SettingsChoiceRow(
+        title = stringResource(R.string.contour_spacing_title),
+        description = stringResource(R.string.contour_spacing_description),
+        selected = guideSpacing,
+        options = spacingLabels.keys.toList(),
+        label = { spacingLabels.getValue(it) },
+        onSelected = { guideSpacing = it; SettingsManager.setContourLightGuideSpacing(context, it) },
+        dependent = true,
+        linkId = "status_bar.contour_spacing"
+    )
 }

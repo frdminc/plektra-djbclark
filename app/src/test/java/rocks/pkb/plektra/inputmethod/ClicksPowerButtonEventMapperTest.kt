@@ -105,11 +105,11 @@ class ClicksPowerButtonEventMapperTest {
         )
 
         assertTrue(down.consume)
-        assertEquals(ClicksButtonDirectAction.QUICK_LAUNCHER, down.directAction)
+        assertEquals(null, down.directAction)
         assertTrue(repeat.consume)
         assertEquals(null, repeat.directAction)
         assertTrue(up.consume)
-        assertEquals(null, up.directAction)
+        assertEquals(ClicksButtonDirectAction.QUICK_LAUNCHER, up.directAction)
     }
 
     @Test
@@ -176,6 +176,20 @@ class ClicksPowerButtonEventMapperTest {
         assertSame(input, result.event)
         assertEquals(input.keyCode, result.keyCode)
         assertFalse(result.consume)
+    }
+
+    @Test
+    fun emojiWithoutEditorKeepsTheWholePressNativeEvenWhenAnEditorAppears() {
+        val native = SettingsManager.ClicksPowerButtonMode.NATIVE
+        for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            val key = event(action, KeyEvent.KEYCODE_F11)
+            val mapped = mapper.map(key.keyCode, key, true, native, native, native,
+                SettingsManager.ClicksPowerButtonMode.TOGGLE_EMOJI_PICKER,
+                canShowEmoji = action == KeyEvent.ACTION_UP)
+            assertFalse(mapped.consume)
+            assertSame(key, mapped.event)
+            assertEquals(null, mapped.directAction)
+        }
     }
 
     private fun map(

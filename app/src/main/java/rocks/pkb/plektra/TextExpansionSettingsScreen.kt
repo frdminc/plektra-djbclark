@@ -26,6 +26,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -57,11 +58,7 @@ import java.util.Locale
 @Composable
 fun TextExpansionSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    var manageSnippets by remember { mutableStateOf(settingsChild(context, "snippets") == "manage") }
-    val settingHighlight = LocalSettingHighlightId.current
-    androidx.compose.runtime.LaunchedEffect(settingHighlight) {
-        if (settingHighlight?.startsWith("text_expansion.") == true) manageSnippets = false
-    }
+    val manageSnippets = settingsChild(context, "snippets") == "manage"
 
     if (manageSnippets) {
         SnippetsScreen(onBack = { context.settingsActivity().finish() })
@@ -130,7 +127,7 @@ fun TextExpansionSettingsScreen(onBack: () -> Unit) {
                         readOnly = true,
                         label = { Text(stringResource(R.string.expansion_presentation_title)) },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(presentationExpanded) },
-                        modifier = Modifier.menuAnchor().fillMaxWidth()
+                        modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
                     )
                     ExposedDropdownMenu(
                         expanded = presentationExpanded,
@@ -240,7 +237,7 @@ fun TextExpansionSettingsScreen(onBack: () -> Unit) {
                         readOnly = true,
                         label = { Text(stringResource(R.string.expansion_presentation_title)) },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(emojiPresentationExpanded) },
-                        modifier = Modifier.menuAnchor().fillMaxWidth()
+                        modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
                     )
                     ExposedDropdownMenu(
                         expanded = emojiPresentationExpanded,
@@ -397,6 +394,7 @@ private fun SnippetsScreen(onBack: () -> Unit) {
                         keyboardOptions = LiteralEntryKeyboardOptions,
                         onValueChange = { replacement = it },
                         label = { Text(stringResource(R.string.snippets_value_label)) },
+                        supportingText = { Text(stringResource(R.string.snippets_placeholders_help)) },
                         minLines = 4,
                         maxLines = 10
                     )

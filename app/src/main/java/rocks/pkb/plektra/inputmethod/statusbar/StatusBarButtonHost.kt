@@ -93,7 +93,11 @@ class StatusBarButtonHost(
     fun updateButtonLayout(id: StatusBarButtonId, width: Int, height: Int) {
         val hosted = hostedButtons[id] ?: return
         if (hosted.container is FrameLayout) {
-            val params = (hosted.button.layoutParams as? FrameLayout.LayoutParams)
+            val current = hosted.button.layoutParams
+            if (current is FrameLayout.LayoutParams && current.width == width && current.height == height) {
+                return
+            }
+            val params = (current as? FrameLayout.LayoutParams)
                 ?: FrameLayout.LayoutParams(width, height)
             params.width = width
             params.height = height
@@ -156,6 +160,7 @@ class StatusBarButtonHost(
 
     fun updateButton(id: StatusBarButtonId, state: ButtonState) {
         val hosted = hostedButtons[id] ?: return
+        if (buttonStates[hosted.button] == state) return
         buttonStates[hosted.button] = state
         registry.updateButton(id, hosted.button, state)
         applyTheme(hosted.button, resolveThemeHeight(hosted), state)
@@ -168,15 +173,21 @@ class StatusBarButtonHost(
         hosted.button.visibility = View.VISIBLE
         hosted.button.alpha = 1f
         if (hosted.container is FrameLayout) {
-            val params = (hosted.button.layoutParams as? FrameLayout.LayoutParams)
-                ?: FrameLayout.LayoutParams(width, height)
-            params.width = width
-            params.height = height
-            hosted.button.layoutParams = params
+            val current = hosted.button.layoutParams
+            if (current !is FrameLayout.LayoutParams || current.width != width || current.height != height) {
+                val params = (current as? FrameLayout.LayoutParams)
+                    ?: FrameLayout.LayoutParams(width, height)
+                params.width = width
+                params.height = height
+                hosted.button.layoutParams = params
+            }
         } else {
-            hosted.button.layoutParams = (hosted.button.layoutParams ?: ViewGroup.LayoutParams(width, height)).apply {
-                this.width = width
-                this.height = height
+            val current = hosted.button.layoutParams
+            if (current == null || current.width != width || current.height != height) {
+                hosted.button.layoutParams = (current ?: ViewGroup.LayoutParams(width, height)).apply {
+                    this.width = width
+                    this.height = height
+                }
             }
         }
         applyTheme(hosted.button, height)
@@ -243,8 +254,9 @@ class StatusBarButtonHost(
         val height = view.layoutParams?.height?.takeIf { it > 0 }
             ?: view.height.takeIf { it > 0 }
             ?: fallbackHeight?.takeIf { it > 0 }
+        val effectiveState = state ?: buttonStates[view]
         if (height != null) {
-            val active = state is ButtonState.MinimalUiState && state.isActive
+            val active = effectiveState is ButtonState.MinimalUiState && effectiveState.isActive
             val normalColor = recordingColors[view] ?: if (active) theme.pressedColor else theme.normalColor
             val background = StatusBarButtonStyles.createButtonDrawable(
                 heightPx = height,
@@ -260,7 +272,6 @@ class StatusBarButtonHost(
                 fallbackLeft = outerEdges[view] == StatusBarButtonPosition.LEFT,
                 fallbackRight = outerEdges[view] == StatusBarButtonPosition.RIGHT)
         }
-        val effectiveState = state ?: buttonStates[view]
         when (view) {
             is ImageView -> {
                 val modifierIcons = view.drawable as? rocks.pkb.plektra.inputmethod.statusbar.button.ModifierIconsDrawable

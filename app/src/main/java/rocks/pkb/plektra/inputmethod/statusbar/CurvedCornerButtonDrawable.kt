@@ -9,7 +9,6 @@ import android.graphics.PointF
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.view.View
-import rocks.pkb.plektra.inputmethod.ImeChromeLayout
 import rocks.pkb.plektra.inputmethod.KeyboardBarGeometry
 
 /** Draws the prepared surface; color changes do not rebuild its geometry. */
@@ -17,7 +16,7 @@ internal class CurvedCornerButtonDrawable(
     private val view: View,
     private var normalColor: Int,
     private var pressedColor: Int,
-    private val cornerRadius: Float,
+    val cornerRadius: Float,
     private var borderColor: Int?,
     private val borderWidth: Int,
     val leftEdge: Boolean,
@@ -48,17 +47,13 @@ internal class CurvedCornerButtonDrawable(
     override fun onStateChange(state: IntArray): Boolean { invalidateSelf(); return true }
 
     private fun prepareSurface() {
-        var ancestor = view.parent
-        while (ancestor != null && ancestor !is ImeChromeLayout) ancestor = ancestor.parent
-        val chrome = ancestor as? ImeChromeLayout
-        geometry = chrome?.geometry ?: standaloneGeometry
-        val width = chrome?.width?.toFloat() ?: view.width.toFloat()
-        val height = chrome?.height?.toFloat() ?: view.height.toFloat()
+        val frame = KeyboardBarRowGeometry.canvasFrame(view, standaloneGeometry)
+        geometry = frame.geometry
+        val width = frame.width
+        val height = frame.height
+        val x = frame.x
+        val y = frame.y
         geometry.prepare(width, height)
-        val location = IntArray(2).also(view::getLocationInWindow)
-        val origin = IntArray(2).also { chrome?.getLocationInWindow(it) }
-        val x = if (chrome != null) (location[0] - origin[0]).toFloat() else 0f
-        val y = if (chrome != null) (location[1] - origin[1]).toFloat() else 0f
         val key = listOf<Any>(geometry, geometry.revision, x, y, view.width, view.height)
         if (key == frameKey) return
         frameKey = key; originX = x; originY = y
@@ -76,6 +71,37 @@ internal class CurvedCornerButtonDrawable(
     fun placementRevision(): Pair<Long, Float> {
         prepareSurface()
         return surfaceRevision to geometry.minimumContentScale
+    }
+
+    fun minimumContentScale(): Float {
+        prepareSurface()
+        return geometry.minimumContentScale
+    }
+
+    /** Safe horizontal span [left, right] in view coordinates across the vertical band [top, bottom]. */
+    fun horizontalSpan(top: Float, bottom: Float): Pair<Float, Float>? {
+        prepareSurface()
+        val prepared = surface ?: return null
+        val gap = 2f * view.resources.displayMetrics.density + borderWidth / 2f
+        val boundsTop = kotlin.math.ceil(prepared.bounds.top.toDouble()).toInt()
+        val boundsBottom = kotlin.math.floor(prepared.bounds.bottom.toDouble()).toInt()
+        if (boundsTop >= boundsBottom) return null
+        val bandTop = kotlin.math.floor((top + originY - gap).toDouble()).toInt().coerceIn(boundsTop, boundsBottom - 1)
+        val bandBottom = kotlin.math.ceil((bottom + originY + gap).toDouble()).toInt().coerceIn(bandTop + 1, boundsBottom)
+        var left = prepared.bounds.left
+        var right = prepared.bounds.right
+        var covered = bandTop
+        for (band in prepared.bands) {
+            if (band.bottom <= bandTop || band.top >= bandBottom) continue
+            if (band.top > covered) return null
+            covered = maxOf(covered, band.bottom)
+            left = maxOf(left, band.left.toFloat())
+            right = minOf(right, band.right.toFloat())
+        }
+        if (covered < bandBottom) return null
+        val localLeft = (left - originX + gap).coerceIn(0f, view.width.toFloat())
+        val localRight = (right - originX - gap).coerceIn(0f, view.width.toFloat())
+        return if (localLeft < localRight) localLeft to localRight else null
     }
 
     fun contentCenter(contentWidth: Float, contentHeight: Float, preferredX: Float,
@@ -102,8 +128,11 @@ internal class CurvedCornerButtonDrawable(
 
     override fun draw(canvas: Canvas) {
         prepareSurface()
+        val pressed = state.contains(android.R.attr.state_pressed)
+        if (geometry.keyPainter?.paint(canvas, buttonPath, surface!!.bounds, normalColor, pressedColor, pressed,
+                drawableAlpha) == true) return
         paint.style = Paint.Style.FILL
-        paint.color = if (state.contains(android.R.attr.state_pressed)) pressedColor else normalColor
+        paint.color = if (pressed) pressedColor else normalColor
         paint.alpha = android.graphics.Color.alpha(paint.color) * drawableAlpha / 255
         canvas.drawPath(buttonPath, paint)
         if (borderColor != null && borderWidth > 0) {

@@ -1,6 +1,7 @@
 package rocks.pkb.plektra.inputmethod.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -48,5 +49,11 @@ class ModifierLedLayoutTest {
             ModifierLedLayouts.DEFAULT,
             ModifierLedLayouts.resolve("titan2", titan2EliteAutoDetected = true)
         )
+    }
+
+    @Test
+    fun onlyTheTitan2EliteLayoutRunsItsRailsAlongTheDisplayCorners() {
+        assertTrue(ModifierLedLayouts.TITAN_2_ELITE.contourRails)
+        assertFalse(ModifierLedLayouts.DEFAULT.contourRails)
     }
 }

@@ -91,6 +91,12 @@ class InputEventRouterModifierE2ETest {
         SettingsManager.setMidWordQuoteToApostrophe(context, false)
         SettingsManager.setAutoSpacePunctuation(context, "")
         SettingsManager.setFrenchPunctuationSpacing(context, false)
+        SettingsManager.setSmartAltOffAfterOpening(context, false)
+        SettingsManager.setSmartCtrlOffAfterShortcut(context, false)
+        SettingsManager.setCtrlTapLatches(context, false)
+        SettingsManager.setLayoutAwareCtrlShortcutsEnabled(context, false)
+        SettingsManager.setSpaceAfterPunctuation(context, "")
+        rocks.pkb.plektra.core.DeferredPunctuationSpaceTracker.clear()
         AutoSpaceTracker.clear()
     }
 
@@ -797,7 +803,8 @@ class InputEventRouterModifierE2ETest {
         }
 
         assertEquals(listOf("E", "È", "É"), inputConnectionRecorder.committedTexts)
-        assertEquals(2, inputConnectionRecorder.deleteSurroundingTextCalls)
+        assertEquals("É", inputConnectionRecorder.textBeforeCursor)
+        assertEquals(0, inputConnectionRecorder.deleteSurroundingTextCalls)
     }
 
     @Test
@@ -1129,18 +1136,271 @@ class InputEventRouterModifierE2ETest {
         assertEquals(listOf(";", ":"), inputConnectionRecorder.committedTexts)
     }
 
+    @Test
+    fun smartAlt_latchedAltOpeningBracket_switchesAltOff() {
+        SettingsManager.setSmartAltOffAfterOpening(context, true)
+        modifierStateController.altLatchActive = true
+        inputConnectionRecorder.textBeforeCursor = "say "
+
+        val result = routeKeyDown(
+            keyCode = KeyEvent.KEYCODE_J,
+            event = keyDown(KeyEvent.KEYCODE_J),
+            callbacks = TestCallbacks(modifierStateController),
+            altMappingsOverride = mapOf(KeyEvent.KEYCODE_J to "(")
+        )
+
+        assertTrue(result is InputEventRouter.EditableFieldRoutingResult.Consume)
+        assertEquals(listOf("("), inputConnectionRecorder.committedTexts)
+        assertFalse(modifierStateController.altLatchActive)
+    }
+
+    @Test
+    fun smartAlt_offByDefault_andAClosingQuoteKeepsAltLatched() {
+        modifierStateController.altLatchActive = true
+        routeKeyDown(
+            keyCode = KeyEvent.KEYCODE_J,
+            event = keyDown(KeyEvent.KEYCODE_J),
+            callbacks = TestCallbacks(modifierStateController),
+            altMappingsOverride = mapOf(KeyEvent.KEYCODE_J to "(")
+        )
+        assertTrue(modifierStateController.altLatchActive)
+
+        // A straight quote after a word closes it: words don't come next
+        SettingsManager.setSmartAltOffAfterOpening(context, true)
+        inputConnectionRecorder.textBeforeCursor = "word"
+        routeKeyDown(
+            keyCode = KeyEvent.KEYCODE_K,
+            event = keyDown(KeyEvent.KEYCODE_K),
+            callbacks = TestCallbacks(modifierStateController),
+            altMappingsOverride = mapOf(KeyEvent.KEYCODE_K to "\"")
+        )
+        assertTrue(modifierStateController.altLatchActive)
+    }
+
+    @Test
+    fun smartCtrl_tapLatchedCtrl_switchesOffAfterAShortcutButNotAfterACursorMove() {
+        SettingsManager.setCtrlTapLatches(context, true)
+        SettingsManager.setSmartCtrlOffAfterShortcut(context, true)
+        modifierStateController.ctrlLatchActive = true
+
+        // Ctrl+S moves the cursor left (DPAD_LEFT): the latch stays for the next move
+        routeKeyDown(
+            keyCode = KeyEvent.KEYCODE_S,
+            event = keyDown(KeyEvent.KEYCODE_S),
+            callbacks = TestCallbacks(modifierStateController)
+        )
+        assertTrue(modifierStateController.ctrlLatchActive)
+
+        // Ctrl+A selects all: one shortcut was what the tap was for
+        val result = routeKeyDown(
+            keyCode = KeyEvent.KEYCODE_A,
+            event = keyDown(KeyEvent.KEYCODE_A),
+            callbacks = TestCallbacks(modifierStateController)
+        )
+        assertTrue(result is InputEventRouter.EditableFieldRoutingResult.Consume)
+        assertFalse(modifierStateController.ctrlLatchActive)
+    }
+
+    @Test
+    fun smartCtrl_neverEndsADoubleTapLockWhenTapLatchesAreOff() {
+        SettingsManager.setSmartCtrlOffAfterShortcut(context, true)
+        modifierStateController.ctrlLatchActive = true
+
+        routeKeyDown(
+            keyCode = KeyEvent.KEYCODE_A,
+            event = keyDown(KeyEvent.KEYCODE_A),
+            callbacks = TestCallbacks(modifierStateController)
+        )
+
+        assertTrue(modifierStateController.ctrlLatchActive)
+    }
+
+    @Test
+    fun smartCtrl_onScreenKeyboardShortcutWithLatchedCtrl_switchesOff() {
+        SettingsManager.setCtrlTapLatches(context, true)
+        SettingsManager.setSmartCtrlOffAfterShortcut(context, true)
+        modifierStateController.ctrlLatchActive = true
+
+        // On-screen keys carry the latched Ctrl in their meta state, as the service builds them
+        routeKeyDown(
+            keyCode = KeyEvent.KEYCODE_S,
+            event = softwareKeyDown(KeyEvent.KEYCODE_S),
+            callbacks = TestCallbacks(modifierStateController)
+        )
+        assertTrue(modifierStateController.ctrlLatchActive)
+
+        val result = routeKeyDown(
+            keyCode = KeyEvent.KEYCODE_A,
+            event = softwareKeyDown(KeyEvent.KEYCODE_A),
+            callbacks = TestCallbacks(modifierStateController)
+        )
+        assertTrue(result is InputEventRouter.EditableFieldRoutingResult.Consume)
+        assertFalse(modifierStateController.ctrlLatchActive)
+    }
+
+    @Test
+    fun smartCtrl_heldPhysicalCtrlChordLeavesTheLatchAlone() {
+        SettingsManager.setCtrlTapLatches(context, true)
+        SettingsManager.setSmartCtrlOffAfterShortcut(context, true)
+        modifierStateController.ctrlLatchActive = true
+
+        routeKeyDown(
+            keyCode = KeyEvent.KEYCODE_A,
+            event = keyDown(KeyEvent.KEYCODE_A, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON),
+            callbacks = TestCallbacks(modifierStateController)
+        )
+
+        assertTrue(modifierStateController.ctrlLatchActive)
+    }
+
+    @Test
+    fun smartCtrl_layoutAwareShortcut_followsTheShortcutThatRuns() {
+        rocks.pkb.plektra.data.layout.LayoutMappingRepository.loadLayout(context.assets, "azerty", context)
+        SettingsManager.setLayoutAwareCtrlShortcutsEnabled(context, true)
+        SettingsManager.setCtrlTapLatches(context, true)
+        SettingsManager.setSmartCtrlOffAfterShortcut(context, true)
+        modifierStateController.ctrlLatchActive = true
+
+        // AZERTY: the physical Z key types "w", so Ctrl on it extends the selection: the latch stays
+        routeKeyDown(
+            keyCode = KeyEvent.KEYCODE_Z,
+            event = keyDown(KeyEvent.KEYCODE_Z),
+            callbacks = TestCallbacks(modifierStateController)
+        )
+        assertTrue(modifierStateController.ctrlLatchActive)
+
+        // The physical W key types "z", so Ctrl on it undoes: one shortcut, the latch ends
+        routeKeyDown(
+            keyCode = KeyEvent.KEYCODE_W,
+            event = keyDown(KeyEvent.KEYCODE_W),
+            callbacks = TestCallbacks(modifierStateController)
+        )
+        assertEquals(listOf(android.R.id.undo), inputConnectionRecorder.contextMenuActions)
+        assertFalse(modifierStateController.ctrlLatchActive)
+    }
+
+    @Test
+    fun smartAlt_closingQuoteKeepsAltWhenTheEditorReturnsNoText() {
+        SettingsManager.setSmartAltOffAfterOpening(context, true)
+        modifierStateController.altLatchActive = true
+        inputConnectionRecorder.textBeforeCursor = "word"
+        inputConnectionRecorder.textBeforeCursorLimit = 0
+
+        routeKeyDown(
+            keyCode = KeyEvent.KEYCODE_K,
+            event = keyDown(KeyEvent.KEYCODE_K),
+            callbacks = TestCallbacks(modifierStateController),
+            altMappingsOverride = mapOf(KeyEvent.KEYCODE_K to "\"")
+        )
+
+        assertTrue(modifierStateController.altLatchActive)
+    }
+
+    @Test
+    fun smartAlt_closingQuoteKeepsAltWhenTheEditorReturnsOnlyOneCharacter() {
+        SettingsManager.setSmartAltOffAfterOpening(context, true)
+        modifierStateController.altLatchActive = true
+        inputConnectionRecorder.textBeforeCursor = "word"
+        inputConnectionRecorder.textBeforeCursorLimit = 1
+
+        routeKeyDown(
+            keyCode = KeyEvent.KEYCODE_K,
+            event = keyDown(KeyEvent.KEYCODE_K),
+            callbacks = TestCallbacks(modifierStateController),
+            altMappingsOverride = mapOf(KeyEvent.KEYCODE_K to "\"")
+        )
+
+        assertTrue(modifierStateController.altLatchActive)
+    }
+
+    @Test
+    fun smartAlt_openingQuoteAtTextStartSwitchesAltOff() {
+        SettingsManager.setSmartAltOffAfterOpening(context, true)
+        modifierStateController.altLatchActive = true
+        inputConnectionRecorder.textBeforeCursor = ""
+
+        routeKeyDown(
+            keyCode = KeyEvent.KEYCODE_K,
+            event = keyDown(KeyEvent.KEYCODE_K),
+            callbacks = TestCallbacks(modifierStateController),
+            altMappingsOverride = mapOf(KeyEvent.KEYCODE_K to "\"")
+        )
+
+        assertFalse(modifierStateController.altLatchActive)
+    }
+
+    @Test
+    fun smartAlt_quoteAfterADeferredPunctuationSpaceOpens() {
+        SettingsManager.setSpaceAfterPunctuation(context, ",")
+        SettingsManager.setSmartAltOffAfterOpening(context, true)
+        modifierStateController.altLatchActive = true
+        inputConnectionRecorder.textBeforeCursor = "Er sagte,"
+        // The comma was typed with its space deferred until more text follows
+        rocks.pkb.plektra.core.DeferredPunctuationSpaceTracker.onTextCommitted(context, ",")
+
+        routeKeyDown(
+            keyCode = KeyEvent.KEYCODE_K,
+            event = keyDown(KeyEvent.KEYCODE_K),
+            callbacks = TestCallbacks(modifierStateController),
+            altMappingsOverride = mapOf(KeyEvent.KEYCODE_K to "\"")
+        )
+
+        assertEquals("Er sagte, \"", inputConnectionRecorder.textBeforeCursor)
+        assertFalse(modifierStateController.altLatchActive)
+    }
+
+    @Test
+    fun smartAlt_readsNoExtraTextForABracketOrInAPasswordField() {
+        fun textReadsFor(typed: String, smart: Boolean, passwordField: Boolean): Int {
+            SettingsManager.setSmartAltOffAfterOpening(context, smart)
+            modifierStateController.altLatchActive = true
+            inputConnectionRecorder.textBeforeCursor = "say "
+            inputConnectionRecorder.textBeforeCursorCalls = 0
+            routeKeyDown(
+                keyCode = KeyEvent.KEYCODE_K,
+                event = keyDown(KeyEvent.KEYCODE_K),
+                callbacks = TestCallbacks(modifierStateController),
+                altMappingsOverride = mapOf(KeyEvent.KEYCODE_K to typed),
+                isPasswordField = passwordField
+            )
+            return inputConnectionRecorder.textBeforeCursorCalls
+        }
+
+        assertEquals(textReadsFor("(", smart = false, passwordField = false), textReadsFor("(", smart = true, passwordField = false))
+        assertFalse(modifierStateController.altLatchActive)
+        assertEquals(textReadsFor("\"", smart = false, passwordField = true), textReadsFor("\"", smart = true, passwordField = true))
+        assertTrue(modifierStateController.altLatchActive)
+    }
+
+    private fun softwareKeyDown(keyCode: Int): KeyEvent = KeyEvent(
+        0L,
+        EVENT_TIME,
+        KeyEvent.ACTION_DOWN,
+        keyCode,
+        0,
+        KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON,
+        android.view.KeyCharacterMap.VIRTUAL_KEYBOARD,
+        0,
+        KeyEvent.FLAG_SOFT_KEYBOARD,
+        android.view.InputDevice.SOURCE_KEYBOARD
+    )
+
     private fun routeKeyDown(
         keyCode: Int,
         event: KeyEvent,
         callbacks: TestCallbacks,
         clearAltOnSpaceEnabled: Boolean = false,
         isNumericField: Boolean = false,
-        altMappingsOverride: Map<Int, String>? = null
+        altMappingsOverride: Map<Int, String>? = null,
+        isPasswordField: Boolean = false
     ): InputEventRouter.EditableFieldRoutingResult {
         return router.routeEditableFieldKeyDown(
             keyCode = keyCode,
             event = event,
-            params = buildParams(clearAltOnSpaceEnabled, isNumericField).copy(altMappingsOverride = altMappingsOverride),
+            params = buildParams(clearAltOnSpaceEnabled, isNumericField).copy(
+                altMappingsOverride = altMappingsOverride,
+                isPasswordField = isPasswordField
+            ),
             controllers = InputEventRouter.EditableFieldKeyDownControllers(
                 modifierStateController = modifierStateController,
                 symLayoutController = symLayoutController,
@@ -1173,8 +1433,7 @@ class InputEventRouterModifierE2ETest {
             altOneShot = modifierStateController.altOneShot,
             clearAltOnSpaceEnabled = clearAltOnSpaceEnabled,
             shiftOneShot = modifierStateController.shiftOneShot,
-            capsLockEnabled = modifierStateController.capsLockEnabled,
-            cursorUpdateDelayMs = 0L
+            capsLockEnabled = modifierStateController.capsLockEnabled
         )
     }
 
@@ -1237,6 +1496,7 @@ class InputEventRouterModifierE2ETest {
 
         fun asRouterCallbacks(): InputEventRouter.EditableFieldKeyDownHandlingCallbacks {
             return InputEventRouter.EditableFieldKeyDownHandlingCallbacks(
+                scheduleCursorRefresh = { updateStatusBarCalls++ },
                 updateStatusBar = { updateStatusBarCalls++ },
                 refreshStatusBar = { refreshStatusBarCalls++ },
                 disableShiftOneShot = { modifierStateController.shiftOneShot = false },
@@ -1266,6 +1526,10 @@ class InputEventRouterModifierE2ETest {
         var commitTextCalls = 0
         var deleteSurroundingTextCalls = 0
         var textBeforeCursor: String = ""
+        private var composingStart: Int? = null
+        /** Most characters the editor returns before the cursor; 0 returns null. */
+        var textBeforeCursorLimit: Int = Int.MAX_VALUE
+        var textBeforeCursorCalls = 0
         val committedTexts = mutableListOf<String>()
         val sentKeyEvents = mutableListOf<KeyEvent>()
         val contextMenuActions = mutableListOf<Int>()
@@ -1281,7 +1545,8 @@ class InputEventRouterModifierE2ETest {
                         val text = args?.getOrNull(0)?.toString()
                         if (text != null) {
                             committedTexts += text
-                            textBeforeCursor += text
+                            textBeforeCursor = textBeforeCursor.take(composingStart ?: textBeforeCursor.length) + text
+                            composingStart = null
                         }
                         true
                     }
@@ -1308,11 +1573,24 @@ class InputEventRouterModifierE2ETest {
                         }
                         true
                     }
-                    "getTextBeforeCursor" -> textBeforeCursor
+                    "getTextBeforeCursor" -> {
+                        textBeforeCursorCalls++
+                        val n = minOf((args?.getOrNull(0) as? Int) ?: 0, textBeforeCursorLimit)
+                        if (textBeforeCursorLimit == 0) null else textBeforeCursor.takeLast(n)
+                    }
                     "getTextAfterCursor" -> ""
+                    "setComposingRegion" -> {
+                        composingStart = args?.get(0) as Int
+                        true
+                    }
+                    "finishComposingText" -> {
+                        composingStart = null
+                        true
+                    }
                     "getExtractedText" -> ExtractedText().apply {
-                        selectionStart = 0
-                        selectionEnd = 0
+                        text = textBeforeCursor
+                        selectionStart = textBeforeCursor.length
+                        selectionEnd = selectionStart
                     }
                     else -> defaultValue(method.returnType)
                 }

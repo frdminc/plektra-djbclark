@@ -32,12 +32,12 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
-import android.view.inputmethod.InputMethodManager
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.customview.widget.ExploreByTouchHelper
 import rocks.pkb.plektra.R
+import rocks.pkb.plektra.inputmethod.ImeSwitcher
 import rocks.pkb.plektra.SettingsManager
 import rocks.pkb.plektra.data.layout.JsonLayoutLoader
 import rocks.pkb.plektra.data.layout.LayoutMapping
@@ -45,6 +45,7 @@ import rocks.pkb.plektra.data.layout.LayoutFileStore
 import rocks.pkb.plektra.inputmethod.NotificationHelper
 import rocks.pkb.plektra.inputmethod.SoftwareKeyboardPageChoices
 import rocks.pkb.plektra.inputmethod.SoftwareKeypad
+import java.util.IdentityHashMap
 import java.util.Locale
 import kotlin.math.abs
 
@@ -265,6 +266,9 @@ class AospKeyboardView @JvmOverloads constructor(
     /** Entries of the chooser opened by holding the layout key; empty disables the chooser. */
     var pageChoices: List<SoftwareKeyboardPageChoices.Choice> = emptyList()
     var nearestKeyTouchEnabled: Boolean = true
+    /** Per-tap key correction (#176); also gated by [KeyCorrection.editorAllowsCorrection]. */
+    var keyCorrectionEnabled: Boolean = false
+    var keyCorrectionProfile: KeyCorrectionProfile? = null
     var shifted: Boolean = false
         set(value) {
             if (field == value) {
@@ -352,6 +356,7 @@ class AospKeyboardView @JvmOverloads constructor(
                 return
             }
             field = value
+            clearHintCaches()
             invalidateKeyboard()
         }
     var symPreviewLabels: Map<Int, String> = emptyMap()
@@ -414,6 +419,7 @@ class AospKeyboardView @JvmOverloads constructor(
         set(value) {
             if (field == value) return
             field = value
+            clearHintCaches()
             invalidateKeyboard()
         }
     var ctrlPreviewIconRes: Map<Int, Int> = emptyMap()
@@ -463,8 +469,24 @@ class AospKeyboardView @JvmOverloads constructor(
             field = value.coerceIn(50L, 1000L)
         }
     var longPressAlternatesProvider: ((String) -> List<String>)? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            displayHintCache.clear()
+            invalidateKeyboard()
+        }
     var longPressHintProvider: ((String) -> String?)? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            displayAltHintCache.clear()
+            invalidateKeyboard()
+        }
     var longPressLayerAlternatesProvider: ((String) -> List<LongPressLayerAlternative>)? = null
+        set(value) {
+            if (field === value) return
+            field = value
+        }
     var longPressLayerPopupBelowKey: Boolean = true
     private var backgroundBeforePhoto: Drawable? = null
     var themeOverride: ThemeOverride? = null
@@ -488,6 +510,17 @@ class AospKeyboardView @JvmOverloads constructor(
         }
 
     private val keys = mutableListOf<Key>()
+    private val displayHintCache = IdentityHashMap<Key, String>()
+    private val displayAltHintCache = IdentityHashMap<Key, String>()
+    /** Letters typed on this keyboard since the last word boundary; context for key correction. */
+    private val wordPrefix = StringBuilder()
+    private var wordPrefixGeneration = -1
+    /** Plain hit-test key under the touch-down point, which may differ from the corrected key. */
+    private var downGeometricKey: Key? = null
+    private var geometryRevision = 0
+    private var tracedGeometryRevision = -1
+    private var tracedGeometrySink: TouchTraceSink? = null
+    private val keyNeighborScorer = KeyNeighborScorer()
     private val accessibilityVirtualIds = linkedMapOf<String, Int>()
     private var nextAccessibilityVirtualId = 1
     private var pressedKey: Key? = null
@@ -524,6 +557,7 @@ class AospKeyboardView @JvmOverloads constructor(
             val key = keyForAccessibilityVirtualId(virtualViewId)
             if (key == null) {
                 node.contentDescription = context.getString(R.string.software_keyboard_accessibility_unknown_key)
+                @Suppress("DEPRECATION") // ExploreByTouchHelper requires parent bounds on virtual nodes.
                 node.setBoundsInParent(Rect(0, 0, 1, 1))
                 node.isEnabled = false
                 return
@@ -534,6 +568,7 @@ class AospKeyboardView @JvmOverloads constructor(
             node.packageName = context.packageName
             node.viewIdResourceName = "${context.packageName}:id/$resourceName"
             node.contentDescription = accessibilityLabel(key)
+            @Suppress("DEPRECATION") // ExploreByTouchHelper requires parent bounds on virtual nodes.
             node.setBoundsInParent(Rect().also { key.hitRect.roundOut(it) })
             node.isClickable = isEnabled
             node.isEnabled = isEnabled
@@ -577,6 +612,17 @@ class AospKeyboardView @JvmOverloads constructor(
     private val returnIcon = drawable(R.drawable.keyboard_return_24)
     private val ctrlIcon = drawable(R.drawable.keyboard_control_key_24)
     private val altIcon = drawable(R.drawable.keyboard_option_key_24)
+    private data class ThemedKeyDrawableKey(
+        val fillColor: Int,
+        val strokeColor: Int,
+        val strokeWidthPx: Int,
+        val cornerRadius: Float
+    )
+
+    private val themedKeyDrawables = HashMap<ThemedKeyDrawableKey, GradientDrawable>()
+    private val resourceDrawables = HashMap<Int, Drawable?>()
+    private val tintedIcons = java.util.IdentityHashMap<Drawable, HashMap<Int, Drawable>>()
+
     private val standaloneBarGeometry = rocks.pkb.plektra.inputmethod.KeyboardBarGeometry(context)
     private var surfaceFrameKey: List<Any>? = null
     private val preparedKeySurfaces = mutableMapOf<RectF, rocks.pkb.plektra.inputmethod.statusbar.KeyboardBarRowGeometry.CanvasSurface>()
@@ -616,6 +662,8 @@ class AospKeyboardView @JvmOverloads constructor(
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT
     }
+    /** Resolved per draw pass, see [rocks.pkb.plektra.ui.theme.PlektraFonts.resolve]. */
+    private var fonts = rocks.pkb.plektra.ui.theme.PlektraFonts.resolve(context)
     private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(156, 164, 172)
         textAlign = Paint.Align.CENTER
@@ -667,6 +715,7 @@ class AospKeyboardView @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
+        fonts = rocks.pkb.plektra.ui.theme.PlektraFonts.resolve(context)
         themeOverride?.let {
             // View.draw has already painted our backdrop (or the shared ancestor did).
             // An opaque fill here would hide the photo behind the entire key grid.
@@ -715,6 +764,8 @@ class AospKeyboardView @JvmOverloads constructor(
             val activeSymLabel = symPageLabelFor(key)
             val layerLabel = previewLabel ?: activeSymLabel
             val label = SoftwareKeyboardActionLabels.display(layerLabel ?: displayLabel(key.spec))
+            // Typeface and width scale first: the preview size below is measured with them.
+            fonts.apply(textPaint, if (key.spec.type == KeyType.SPACE) rocks.pkb.plektra.ui.theme.PlektraFonts.Weight.BOLD else rocks.pkb.plektra.ui.theme.PlektraFonts.Weight.REGULAR)
             textPaint.textSize = when (key.spec.type) {
                 KeyType.SPACE -> sp(12f)
                 KeyType.SYMBOLS, KeyType.LAYOUT -> sp(16f)
@@ -724,7 +775,6 @@ class AospKeyboardView @JvmOverloads constructor(
             if (previewLabel != null && heldModifierKey?.spec?.type != KeyType.SYMBOLS) {
                 textPaint.textSize = previewTextSize(previewLabel, key.visualRect)
             }
-            textPaint.typeface = if (key.spec.type == KeyType.SPACE) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             textPaint.color = themeOverride?.textAndIcons
                 ?: if (isFunctional(key.spec.type)) Color.rgb(202, 209, 216) else Color.rgb(238, 238, 238)
             if (layerLabel == null && drawFunctionalIcon(canvas, key, center)) {
@@ -827,7 +877,7 @@ class AospKeyboardView @JvmOverloads constructor(
             drawLowerLeftHint(canvas, key, displayLabel(key.spec))
             return
         }
-        hintPaint.typeface = Typeface.DEFAULT
+        fonts.apply(hintPaint)
         hintPaint.textAlign = Paint.Align.CENTER
         hintPaint.textSize = sp(11f)
         hintPaint.color = themeOverride?.textAndIcons ?: Color.rgb(238, 238, 238)
@@ -844,7 +894,7 @@ class AospKeyboardView @JvmOverloads constructor(
     }
 
     private fun drawCenteredBaseLetter(canvas: Canvas, key: Key, center: android.graphics.PointF) {
-        hintPaint.typeface = Typeface.DEFAULT
+        fonts.apply(hintPaint)
         hintPaint.textAlign = Paint.Align.CENTER
         hintPaint.textSize = sp(24f)
         hintPaint.color = themeOverride?.textAndIcons ?: Color.rgb(238, 238, 238)
@@ -867,19 +917,45 @@ class AospKeyboardView @JvmOverloads constructor(
             KeyType.ENTER -> returnIcon
             KeyType.CTRL -> ctrlIcon
             KeyType.ALT -> altIcon
-            KeyType.SYMBOLS -> symbolsIconRes?.let(::drawable)
+            KeyType.SYMBOLS -> symbolsIconRes?.let(::cachedDrawable)
             else -> null
         } ?: return false
         drawCenteredIcon(canvas, icon, key.visualRect, center)
         return true
     }
 
+    private fun cachedDrawable(resId: Int): Drawable? {
+        if (resourceDrawables.containsKey(resId)) {
+            return resourceDrawables[resId]
+        }
+        if (resourceDrawables.size > 64) {
+            resourceDrawables.clear()
+        }
+        return drawable(resId).also { resourceDrawables[resId] = it }
+    }
+
+    private fun tintedIcon(source: Drawable, color: Int): Drawable {
+        val byColor = tintedIcons.getOrPut(source) {
+            if (tintedIcons.size > 64) {
+                tintedIcons.clear()
+            }
+            HashMap()
+        }
+        byColor[color]?.let { return it }
+        if (byColor.size > 8) {
+            byColor.clear()
+        }
+        val icon = source.constantState?.newDrawable()?.mutate() ?: source.mutate()
+        icon.setTint(color)
+        byColor[color] = icon
+        return icon
+    }
+
     private fun drawCenteredIcon(canvas: Canvas, source: Drawable, rect: RectF,
                                  center: android.graphics.PointF = android.graphics.PointF(rect.centerX(), rect.centerY()),
                                  sizeFraction: Float = 0.62f) {
-        val icon = source.constantState?.newDrawable()?.mutate() ?: source.mutate()
         val color = themeOverride?.textAndIcons ?: Color.rgb(202, 209, 216)
-        icon.setTint(color)
+        val icon = tintedIcon(source, color)
         val maxSize = minOf(sp(26f), minOf(rect.width(), rect.height()) * sizeFraction)
         val intrinsicWidth = icon.intrinsicWidth.takeIf { it > 0 } ?: 24
         val intrinsicHeight = icon.intrinsicHeight.takeIf { it > 0 } ?: 24
@@ -893,10 +969,18 @@ class AospKeyboardView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val handled = handleTouchEvent(event)
+        TouchTraceHub.activeSink?.let { traceTouch(it, event) }
+        return handled
+    }
+
+    private fun handleTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val pointerIndex = event.actionIndex
-                val key = findKey(event.getX(pointerIndex), event.getY(pointerIndex))
+                val geometricKey = findKey(event.getX(pointerIndex), event.getY(pointerIndex))
+                val key = correctedKey(event.getX(pointerIndex), event.getY(pointerIndex), geometricKey)
+                downGeometricKey = geometricKey
                 pressedKey = key
                 activePointerId = event.getPointerId(pointerIndex)
                 spaceSwipeActive = false
@@ -926,10 +1010,19 @@ class AospKeyboardView @JvmOverloads constructor(
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 val pointerIndex = event.actionIndex
-                val key = findKey(event.getX(pointerIndex), event.getY(pointerIndex)) ?: return true
+                val geometricKey = findKey(event.getX(pointerIndex), event.getY(pointerIndex)) ?: return true
                 // Any second finger during a SYM hold starts a chord, which keeps SYM a modifier.
                 handler.removeCallbacks(symHoldPageChooserRunnable)
-                if (key.spec.type.isHoldModifier() && !hasSymLayerOutput(key) && !opensPageChooser(key)) return true
+                if (
+                    geometricKey.spec.type.isHoldModifier() &&
+                    !hasSymLayerOutput(geometricKey) &&
+                    !opensPageChooser(geometricKey)
+                ) return true
+                val key = if (heldModifierKey == null) {
+                    correctedKey(event.getX(pointerIndex), event.getY(pointerIndex), geometricKey) ?: geometricKey
+                } else {
+                    geometricKey
+                }
                 if (heldModifierKey == null) {
                     val previousKey = pressedKey
                     if (
@@ -944,6 +1037,7 @@ class AospKeyboardView @JvmOverloads constructor(
                     }
                     activePointerId = event.getPointerId(pointerIndex)
                     pressedKey = key
+                    downGeometricKey = geometricKey
                     spaceSwipeActive = false
                     spaceSwipeLastX = event.getX(pointerIndex)
                     spaceLongPressArmed = false
@@ -997,10 +1091,12 @@ class AospKeyboardView @JvmOverloads constructor(
                     return true
                 }
                 val key = findKey(pointerX, pointerY)
-                if (key != pressedKey) {
+                // A corrected key stays pressed while the finger remains on the touched key.
+                if (key != pressedKey && key != downGeometricKey) {
                     handler.removeCallbacks(longPressRunnable)
                     handler.removeCallbacks(symHoldPageChooserRunnable)
                     dismissPopup()
+                    downGeometricKey = null
                     pressedKey = key
                     invalidateKeyboard()
                     key?.let {
@@ -1041,7 +1137,7 @@ class AospKeyboardView @JvmOverloads constructor(
                         pressedKey = null
                         activePointerId = -1
                         invalidateKeyboard()
-                        dispatchMoreKeyChoice(selected)
+                        dispatchMoreKeyChoice(selected, panel.baseKey)
                         return true
                     }
                     val key = pressedKey
@@ -1070,7 +1166,7 @@ class AospKeyboardView @JvmOverloads constructor(
                     dismissPopup()
                     pressedKey = null
                     invalidateKeyboard()
-                    dispatchMoreKeyChoice(selected)
+                    dispatchMoreKeyChoice(selected, panel.baseKey)
                     return true
                 }
                 val key = pressedKey
@@ -1117,6 +1213,8 @@ class AospKeyboardView @JvmOverloads constructor(
 
     private fun rebuildKeys(viewWidth: Int, viewHeight: Int) {
         keys.clear()
+        clearHintCaches()
+        geometryRevision++
         if (viewWidth <= 0 || viewHeight <= 0) {
             return
         }
@@ -1158,6 +1256,144 @@ class AospKeyboardView @JvmOverloads constructor(
                 theme?.let(::keyCornerRadius) ?: dp(6f).toFloat(),
                 bottomKeys.minBy { it.visualRect.left }.visualRect,
                 bottomKeys.maxBy { it.visualRect.right }.visualRect)
+        }
+    }
+
+    private fun correctedKey(x: Float, y: Float, geometricKey: Key?): Key? {
+        if (geometricKey == null || !keyCorrectionEnabled || !KeyCorrection.editorAllowsCorrection) return geometricKey
+        if (TouchTraceHub.editorAllowsTrace || symPageActive || isModifierPreviewLayerActive()) return geometricKey
+        // Profiles describe the letter layout; the number and phone keypads have their own geometry.
+        if (keypad != SoftwareKeypad.FULL) return geometricKey
+        if (!isCorrectableKey(geometricKey)) return geometricKey
+        syncWordPrefix()
+        val candidates = keys.withIndex().filter { isCorrectableKey(it.value) }.map { (index, key) ->
+            KeyCorrection.Candidate(index, characterOutput(key.spec), key.hitRect.left, key.hitRect.top, key.hitRect.right, key.hitRect.bottom)
+        }
+        val metrics = resources.displayMetrics
+        val decision = KeyCorrection.decide(
+            x, y, candidates, keys.indexOf(geometricKey), metrics.xdpi, metrics.ydpi,
+            keyCorrectionProfile, wordPrefix.toString()
+        )
+        return keys.getOrNull(decision.index) ?: geometricKey
+    }
+
+    /** Single letters and digits take part in key correction; Space, Shift and symbols never do. */
+    private fun isCorrectableKey(key: Key): Boolean =
+        key.spec.type == KeyType.CHAR && characterOutput(key.spec).singleOrNull()?.isLetterOrDigit() == true
+
+    private fun syncWordPrefix() {
+        if (wordPrefixGeneration != KeyCorrection.contextGeneration) {
+            wordPrefix.clear()
+            wordPrefixGeneration = KeyCorrection.contextGeneration
+        }
+    }
+
+    private fun trackWordPrefix(key: Key) {
+        syncWordPrefix()
+        when {
+            key.spec.type == KeyType.BACKSPACE -> if (wordPrefix.isNotEmpty()) wordPrefix.setLength(wordPrefix.length - 1)
+            key.spec.type == KeyType.CHAR && characterOutput(key.spec).singleOrNull()?.isLetter() == true ->
+                wordPrefix.append(characterOutput(key.spec).lowercase()).also { if (it.length > 32) it.delete(0, it.length - 32) }
+            key.spec.type == KeyType.SHIFT || key.spec.type == KeyType.CTRL || key.spec.type == KeyType.ALT -> Unit
+            else -> wordPrefix.clear()
+        }
+    }
+
+    private fun traceMoreKeysCommit(baseKey: Key, output: String) {
+        val sink = TouchTraceHub.activeSink ?: return
+        ensureGeometryTraced(sink)
+        sink.onKeyCommitted(
+            KeyCommit(geometryRevision, android.os.SystemClock.uptimeMillis(), keys.indexOf(baseKey), output, via = "more_keys")
+        )
+    }
+
+    private fun ensureGeometryTraced(sink: TouchTraceSink) {
+        if (tracedGeometrySink === sink && tracedGeometryRevision == geometryRevision) return
+        tracedGeometrySink = sink
+        tracedGeometryRevision = geometryRevision
+        val location = IntArray(2)
+        getLocationOnScreen(location)
+        val metrics = resources.displayMetrics
+        sink.onGeometry(
+            KeyboardGeometrySnapshot(
+                revision = geometryRevision,
+                uptimeMs = android.os.SystemClock.uptimeMillis(),
+                layoutName = layoutName,
+                layoutStyle = layoutStyle.name,
+                shifted = shifted,
+                numberRow = includeNumberRow,
+                nearestKeyTouch = nearestKeyTouchEnabled,
+                viewWidthPx = width,
+                viewHeightPx = height,
+                viewLeftOnScreenPx = location[0],
+                viewTopOnScreenPx = location[1],
+                xdpi = metrics.xdpi,
+                ydpi = metrics.ydpi,
+                keys = keys.mapIndexed { index, key ->
+                    TraceKey(
+                        index = index,
+                        type = key.spec.type.name,
+                        label = key.spec.label,
+                        output = characterOutput(key.spec),
+                        hit = with(key.hitRect) { listOf(left, top, right, bottom) },
+                        visual = with(key.visualRect) { listOf(left, top, right, bottom) }
+                    )
+                }
+            )
+        )
+    }
+
+    private fun traceTouch(sink: TouchTraceSink, event: MotionEvent) {
+        ensureGeometryTraced(sink)
+        val uiKeyIndex = pressedKey?.let(keys::indexOf) ?: -1
+        val action = event.actionMasked
+        val phase = when (action) {
+            MotionEvent.ACTION_DOWN -> "down"
+            MotionEvent.ACTION_POINTER_DOWN -> "pointer_down"
+            MotionEvent.ACTION_MOVE -> "move"
+            MotionEvent.ACTION_UP -> "up"
+            MotionEvent.ACTION_POINTER_UP -> "pointer_up"
+            MotionEvent.ACTION_CANCEL -> "cancel"
+            else -> return
+        }
+        val metrics = resources.displayMetrics
+        val processedAt = android.os.SystemClock.uptimeMillis()
+        val scoringKeys by lazy(LazyThreadSafetyMode.NONE) {
+            keys.mapIndexed { index, key ->
+                KeyNeighborScorer.KeyRect(index, key.hitRect.left, key.hitRect.top, key.hitRect.right, key.hitRect.bottom)
+            }
+        }
+        fun sample(pointerIndex: Int, historyIndex: Int?): TouchSample {
+            val historical = historyIndex != null
+            val x = if (historical) event.getHistoricalX(pointerIndex, historyIndex!!) else event.getX(pointerIndex)
+            val y = if (historical) event.getHistoricalY(pointerIndex, historyIndex!!) else event.getY(pointerIndex)
+            val scored = action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_CANCEL
+            return TouchSample(
+                geometryRevision = geometryRevision,
+                phase = phase,
+                pointerId = event.getPointerId(pointerIndex),
+                eventTimeMs = if (historical) event.getHistoricalEventTime(historyIndex!!) else event.eventTime,
+                downTimeMs = event.downTime,
+                historical = historical,
+                x = x,
+                y = y,
+                pressure = if (historical) event.getHistoricalPressure(pointerIndex, historyIndex!!) else event.getPressure(pointerIndex),
+                touchMajor = if (historical) event.getHistoricalTouchMajor(pointerIndex, historyIndex!!) else event.getTouchMajor(pointerIndex),
+                touchMinor = if (historical) event.getHistoricalTouchMinor(pointerIndex, historyIndex!!) else event.getTouchMinor(pointerIndex),
+                uiKeyIndex = uiKeyIndex,
+                nearby = if (scored) keyNeighborScorer.score(x, y, scoringKeys, metrics.xdpi, metrics.ydpi) else emptyList(),
+                processedUptimeMs = processedAt
+            )
+        }
+        if (action == MotionEvent.ACTION_MOVE) {
+            for (h in 0 until event.historySize) {
+                for (p in 0 until event.pointerCount) sink.onTouch(sample(p, h))
+            }
+            for (p in 0 until event.pointerCount) sink.onTouch(sample(p, null))
+        } else if (action == MotionEvent.ACTION_CANCEL) {
+            for (p in 0 until event.pointerCount) sink.onTouch(sample(p, null))
+        } else {
+            sink.onTouch(sample(event.actionIndex, null))
         }
     }
 
@@ -1611,17 +1847,23 @@ class AospKeyboardView @JvmOverloads constructor(
 
     private fun displayHint(key: Key): String {
         if (!showKeyHints || symPageActive) return ""
-        if (key.spec.type !in listOf(KeyType.CHAR, KeyType.COMMA, KeyType.PERIOD)) return ""
-        return longPressAlternatesFor(key).firstOrNull().orEmpty()
+        val type = key.spec.type
+        if (type != KeyType.CHAR && type != KeyType.COMMA && type != KeyType.PERIOD) return ""
+        return displayHintCache.getOrPut(key) {
+            longPressAlternatesFor(key).firstOrNull().orEmpty()
+        }
     }
 
     private fun displayAltHint(key: Key): String {
         if (!showKeyHints || symPageActive || keypad != SoftwareKeypad.FULL) return ""
-        if (key.spec.type !in listOf(KeyType.CHAR, KeyType.COMMA, KeyType.PERIOD)) return ""
-        return longPressHintProvider
-            ?.invoke(key.spec.output)
-            ?.takeIf { it.isNotBlank() }
-            .orEmpty()
+        val type = key.spec.type
+        if (type != KeyType.CHAR && type != KeyType.COMMA && type != KeyType.PERIOD) return ""
+        return displayAltHintCache.getOrPut(key) {
+            longPressHintProvider
+                ?.invoke(key.spec.output)
+                ?.takeIf { it.isNotBlank() }
+                .orEmpty()
+        }
     }
 
     private fun previewLabelFor(key: Key): String? {
@@ -1645,7 +1887,7 @@ class AospKeyboardView @JvmOverloads constructor(
             return null
         }
         if (ctrlShortcutDisplay == SettingsManager.SoftwareCtrlShortcutDisplay.LETTERS_ONLY) return null
-        return ctrlPreviewIconRes[keyCode]?.let(::drawable)
+        return ctrlPreviewIconRes[keyCode]?.let(::cachedDrawable)
     }
 
     private fun isModifierPreviewLayerActive(): Boolean {
@@ -1686,6 +1928,13 @@ class AospKeyboardView @JvmOverloads constructor(
 
     private fun dispatchKey(key: Key) {
         if (isFreeSymPageKey(key)) return
+        trackWordPrefix(key)
+        TouchTraceHub.activeSink?.let { sink ->
+            ensureGeometryTraced(sink)
+            sink.onKeyCommitted(
+                KeyCommit(geometryRevision, android.os.SystemClock.uptimeMillis(), keys.indexOf(key), characterOutput(key.spec))
+            )
+        }
         if (dispatchSymLayerTextIfNeeded(key)) {
             return
         }
@@ -1701,7 +1950,10 @@ class AospKeyboardView @JvmOverloads constructor(
                     listener?.onText(key.spec.output)
                 }
             }
-            KeyType.BACKSPACE -> listener?.onBackspace()
+            KeyType.BACKSPACE -> {
+                val sink = TouchTraceHub.activeSink
+                if (sink != null) sink.onUserDelete(android.os.SystemClock.uptimeMillis()) else listener?.onBackspace()
+            }
             KeyType.ENTER -> listener?.onEnter()
             KeyType.SHIFT -> listener?.onShift()
             KeyType.SYMBOLS -> listener?.onSymbols()
@@ -1775,8 +2027,14 @@ class AospKeyboardView @JvmOverloads constructor(
         if (key.spec.type == KeyType.BACKSPACE) {
             longPressTriggered = true
             listener?.onKeyPressSound(KeyEvent.KEYCODE_DEL)
-            listener?.onBackspace()
-            handler.postDelayed(longPressRunnable, 55L)
+            // In typing training a held Backspace marks once and never deletes.
+            val sink = TouchTraceHub.activeSink
+            if (sink != null) {
+                sink.onUserDelete(android.os.SystemClock.uptimeMillis())
+            } else {
+                listener?.onBackspace()
+                handler.postDelayed(longPressRunnable, 55L)
+            }
             return
         }
         if (key.spec.type == KeyType.SPACE) {
@@ -1967,12 +2225,13 @@ class AospKeyboardView @JvmOverloads constructor(
         return panel.keys.getOrNull(panel.selectedIndex)
     }
 
-    private fun dispatchMoreKeyChoice(choice: MoreKeyChoice?) {
+    private fun dispatchMoreKeyChoice(choice: MoreKeyChoice?, baseKey: Key) {
         choice ?: return
         val pageChoiceId = choice.pageChoiceId
         if (pageChoiceId != null) {
             listener?.onPageChoice(pageChoiceId)
         } else if (choice.output.isNotEmpty()) {
+            traceMoreKeysCommit(baseKey, choice.output)
             listener?.onText(choice.output)
         }
     }
@@ -2176,7 +2435,7 @@ class AospKeyboardView @JvmOverloads constructor(
             drawDrawable(canvas, if (popup.hasMoreKeys) previewMoreBackground else previewBackground, rect)
         }
         textPaint.textSize = sp(30f)
-        textPaint.typeface = Typeface.DEFAULT
+        fonts.apply(textPaint)
         textPaint.color = themeOverride?.textAndIcons ?: Color.rgb(238, 238, 238)
         // Emoji in the preview are drawn by the bundled font too, as on the key
         val emojiLayout = if (popup.symPageLabel) {
@@ -2221,12 +2480,12 @@ class AospKeyboardView @JvmOverloads constructor(
                         drawDrawable(canvas, normalKeyBackground, rect)
                     }
                 }
+                fonts.apply(textPaint)
                 textPaint.textSize = if (panel.pageChooser) {
                     minOf(sp(18f), previewTextSize(choice.label, rect))
                 } else {
                     minOf(sp(24f), rect.height() * .5f)
                 }
-                textPaint.typeface = Typeface.DEFAULT
                 textPaint.color = theme?.let {
                     if (index == panel.selectedIndex) readableTextColor(it.keyPopupSelected) else it.textAndIcons
                 } ?: if (index == panel.selectedIndex) Color.BLACK else Color.rgb(238, 238, 238)
@@ -2258,8 +2517,8 @@ class AospKeyboardView @JvmOverloads constructor(
                     drawDrawable(canvas, normalKeyBackground, rect)
                 }
             }
+            fonts.apply(textPaint)
             textPaint.textSize = previewTextSize(choice.label, rect)
-            textPaint.typeface = Typeface.DEFAULT
             textPaint.color = theme?.let {
                 if (index == panel.selectedLayerIndex) readableTextColor(it.keyPopupSelected) else it.textAndIcons
             } ?: if (index == panel.selectedLayerIndex) Color.BLACK else Color.rgb(238, 238, 238)
@@ -2298,9 +2557,22 @@ class AospKeyboardView @JvmOverloads constructor(
         root.invalidate()
     }
 
+    private fun clearHintCaches() {
+        displayHintCache.clear()
+        displayAltHintCache.clear()
+    }
+
+    private fun clearDrawCaches() {
+        themedKeyDrawables.clear()
+        resourceDrawables.clear()
+        tintedIcons.clear()
+        clearHintCaches()
+    }
+
     override fun onDetachedFromWindow() {
         popupOverlayDrawable?.let { rootView?.overlay?.remove(it) }
         popupOverlayDrawable = null
+        clearDrawCaches()
         super.onDetachedFromWindow()
     }
 
@@ -2308,12 +2580,25 @@ class AospKeyboardView @JvmOverloads constructor(
         themeOverride?.let { theme ->
             val pressed = key == pressedKey
             val baseColor = themedKeyColor(theme, key.spec.type)
+            val fillColor = if (pressed) blendColors(baseColor, theme.accent, 0.28f) else baseColor
+            val strokeWidthPx = dp(1f)
+            val cornerRadius = keyCornerRadius(theme)
+            val cacheKey = ThemedKeyDrawableKey(
+                fillColor = fillColor,
+                strokeColor = theme.divider,
+                strokeWidthPx = strokeWidthPx,
+                cornerRadius = cornerRadius
+            )
+            themedKeyDrawables[cacheKey]?.let { return it }
+            if (themedKeyDrawables.size > 64) {
+                themedKeyDrawables.clear()
+            }
             return GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = keyCornerRadius(theme)
-                setColor(if (pressed) blendColors(baseColor, theme.accent, 0.28f) else baseColor)
-                setStroke(dp(1f), theme.divider)
-            }
+                this.cornerRadius = cornerRadius
+                setColor(fillColor)
+                setStroke(strokeWidthPx, theme.divider)
+            }.also { themedKeyDrawables[cacheKey] = it }
         }
         val pressed = key == pressedKey
         val drawable = when {
@@ -2324,7 +2609,7 @@ class AospKeyboardView @JvmOverloads constructor(
             pressed -> normalKeyPressedBackground
             else -> normalKeyBackground
         }
-        return drawable?.constantState?.newDrawable()?.mutate() ?: drawable
+        return drawable
     }
 
     private fun themedKeyColor(theme: ThemeOverride, type: KeyType): Int {
@@ -2536,6 +2821,6 @@ class AospKeyboardView @JvmOverloads constructor(
     )
 
     fun showInputMethodPicker() {
-        (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)?.showInputMethodPicker()
+        ImeSwitcher.open(context)
     }
 }

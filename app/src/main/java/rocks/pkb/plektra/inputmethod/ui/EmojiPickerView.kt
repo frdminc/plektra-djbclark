@@ -36,6 +36,7 @@ import androidx.recyclerview.widget.RecyclerView
 import android.content.res.Configuration
 import rocks.pkb.plektra.R
 import rocks.pkb.plektra.SettingsManager
+import rocks.pkb.plektra.inputmethod.KeyboardMotionPolicy
 import rocks.pkb.plektra.data.emoji.EmojiRepository
 import rocks.pkb.plektra.data.emoji.RecentEmojiManager
 import rocks.pkb.plektra.data.emoji.EmojiSearchRepository
@@ -154,6 +155,7 @@ class EmojiPickerView(
         }
 
         searchField = EditText(context).apply {
+            rocks.pkb.plektra.ui.theme.PlektraFonts.apply(this)
             hint = context.getString(R.string.emoji_picker_search_placeholder)
             textSize = 14f
             setSingleLine(true)
@@ -235,7 +237,7 @@ class EmojiPickerView(
 
         // RecyclerView with headers and emoji grid
         recyclerView = RecyclerView(context).apply {
-            overScrollMode = View.OVER_SCROLL_ALWAYS
+            KeyboardMotionPolicy.configureScrollableView(this, context, View.OVER_SCROLL_ALWAYS)
             setHasFixedSize(false)
             clipToPadding = false
             setPadding(smallPadding, smallPadding, smallPadding, smallPadding)
@@ -308,8 +310,10 @@ class EmojiPickerView(
                 Gravity.CENTER
             )
             visibility = View.VISIBLE
+            KeyboardMotionPolicy.configureLoadingIndicator(this, context, visibleWhenEnabled = true)
         }
         emptyView = TextView(context).apply {
+            rocks.pkb.plektra.ui.theme.PlektraFonts.apply(this)
             text = context.getString(R.string.emoji_picker_error)
             textSize = 14f
             gravity = Gravity.CENTER
@@ -833,7 +837,7 @@ class EmojiPickerView(
         // Cancel any previous loading job to avoid race conditions
         loadingJob?.cancel()
 
-        loadingView.visibility = View.VISIBLE
+        KeyboardMotionPolicy.configureLoadingIndicator(loadingView, context, visibleWhenEnabled = true)
         emptyView.visibility = View.GONE
         recyclerView.visibility = View.GONE
 
@@ -1354,17 +1358,14 @@ class EmojiPickerView(
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             val color = if (theme != null) {
-                if (isSelected) colorWithAlpha(theme.accent, 100) else Color.TRANSPARENT
+                if (isSelected) blendColors(theme.specialKey, theme.accent, 0.35f) else Color.TRANSPARENT
             } else if (isSelected) {
                 Color.argb(100, 255, 255, 255)
             } else {
                 Color.TRANSPARENT
             }
             setColor(color)
-            if (theme != null && isSelected) {
-                setStroke(dpToPx(1f), theme.divider)
-            }
-            cornerRadius = dpToPx(6f).toFloat()
+            cornerRadius = chromeRadius(dpToPx(32f))
         }
     }
 
@@ -1373,10 +1374,7 @@ class EmojiPickerView(
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(theme?.statusBarButton ?: Color.argb(95, 220, 38, 38))
-            if (theme != null) {
-                setStroke(dpToPx(1f), theme.divider)
-            }
-            cornerRadius = dpToPx(6f).toFloat()
+            cornerRadius = chromeRadius(dpToPx(32f))
         }
     }
 
@@ -1384,12 +1382,29 @@ class EmojiPickerView(
         val theme = themeOverride
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            setColor(theme?.suggestion ?: Color.argb(36, 255, 255, 255))
-            if (theme != null) {
-                setStroke(dpToPx(1f), theme.divider)
-            }
-            cornerRadius = dpToPx(7f).toFloat()
+            setColor(theme?.normalKey ?: Color.argb(36, 255, 255, 255))
+            cornerRadius = chromeRadius(dpToPx(36f))
         }
+    }
+
+    /** Radius from the theme's chrome ratio, so tabs match the keyboard bar buttons. */
+    private fun chromeRadius(heightPx: Int): Float {
+        val ratio = themeOverride?.chromeCornerRadiusRatio ?: 0.1f
+        return (heightPx * ratio).coerceIn(dpToPx(4f).toFloat(), heightPx / 2f)
+    }
+
+    private fun blendColors(base: Int, overlay: Int, amount: Float): Int {
+        val inv = 1f - amount
+        return Color.rgb(
+            (Color.red(base) * inv + Color.red(overlay) * amount).toInt(),
+            (Color.green(base) * inv + Color.green(overlay) * amount).toInt(),
+            (Color.blue(base) * inv + Color.blue(overlay) * amount).toInt()
+        )
+    }
+
+    internal fun refreshMotionPolicy() {
+        KeyboardMotionPolicy.configureScrollableView(recyclerView, context, View.OVER_SCROLL_ALWAYS)
+        KeyboardMotionPolicy.configureLoadingIndicator(loadingView, context)
     }
 
     private fun applyTheme() {
@@ -1399,6 +1414,7 @@ class EmojiPickerView(
         rocks.pkb.plektra.ThemeTextureBackground.set(this, theme?.background ?: Color.TRANSPARENT, image)
         vertical.setBackgroundColor(background)
         recyclerView.setBackgroundColor(background)
+        refreshMotionPolicy()
         // This panel overlays results: keep text legible and prevent emoji showing through it.
         searchPanel.setBackgroundColor(if (image != null) colorWithAlpha(theme.background, 255) else background)
         loadingView.setBackgroundColor(background)
@@ -1492,6 +1508,7 @@ class EmojiPickerView(
             isOutsideTouchable = true
             isFocusable = false
             elevation = 12f
+            KeyboardMotionPolicy.configurePopupWindow(this, context)
         }
 
         // Position popup above the anchor

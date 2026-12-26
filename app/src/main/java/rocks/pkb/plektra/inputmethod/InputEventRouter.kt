@@ -10,7 +10,9 @@ import android.util.Log
 import android.view.inputmethod.InputConnection
 import rocks.pkb.plektra.R
 import rocks.pkb.plektra.SettingsManager
+import rocks.pkb.plektra.core.DeferredPunctuationSpaceTracker
 import rocks.pkb.plektra.core.NavModeController
+import rocks.pkb.plektra.core.SmartModifierToggle
 import rocks.pkb.plektra.data.mappings.KeyMappingLoader
 import android.os.Handler
 import android.os.Looper
@@ -28,6 +30,10 @@ import rocks.pkb.plektra.commands.CommandSurface
 import rocks.pkb.plektra.data.layout.LayoutMapping
 import rocks.pkb.plektra.data.layout.LayoutMappingRepository
 import rocks.pkb.plektra.data.layout.isRealMultiTap
+import rocks.pkb.plektra.engine.EditExecutionResult
+import rocks.pkb.plektra.engine.EditorKeyAction
+import rocks.pkb.plektra.engine.EditorSession
+import rocks.pkb.plektra.inputmethod.expansion.TextExpansionController
 
 /**
  * Routes IME key events to the appropriate handlers so that the service can
@@ -41,7 +47,11 @@ class InputEventRouter(
     private val restrictedFieldBasicCtrlActions = setOf("select_all", "copy", "cut", "paste")
 
     var suggestionController: rocks.pkb.plektra.core.suggestions.SuggestionController? = null
+    var textExpansionController: TextExpansionController? = null
+    var editorSession: EditorSession? = null
+    var isPrimaryEditorConnection: ((InputConnection) -> Boolean)? = null
     var onCommitText: (() -> Unit)? = null
+    var onShortcodeColonCommitted: (() -> Unit)? = null
 
     private fun isSuggestionDebugLoggingEnabled(): Boolean =
         SettingsManager.isSuggestionDebugLoggingEnabled(context)
@@ -77,12 +87,46 @@ class InputEventRouter(
         }
     }
 
+    private fun commitToEditor(ic: InputConnection?, text: String): Boolean {
+        if (ic == null) return false
+        val session = editorSession
+        if (session != null && isPrimaryEditorConnection?.invoke(ic) == true) {
+            return session.commitText(text) == EditExecutionResult.Executed
+        }
+        return ic.commitText(text, 1)
+    }
+
+    private fun deleteSurroundingInEditor(ic: InputConnection?, beforeLength: Int, afterLength: Int): Boolean {
+        if (ic == null) return false
+        val session = editorSession
+        if (session != null && isPrimaryEditorConnection?.invoke(ic) == true) {
+            return session.deleteSurrounding(beforeLength, afterLength) == EditExecutionResult.Executed
+        }
+        return ic.deleteSurroundingText(beforeLength, afterLength)
+    }
+
+    private fun performContextActionInEditor(ic: InputConnection, actionId: Int): Boolean {
+        val session = editorSession
+        val editorAction = when (actionId) {
+            android.R.id.copy -> EditorKeyAction.COPY
+            android.R.id.paste -> EditorKeyAction.PASTE
+            android.R.id.cut -> EditorKeyAction.CUT
+            android.R.id.undo -> EditorKeyAction.UNDO
+            android.R.id.selectAll -> EditorKeyAction.SELECT_ALL
+            else -> null
+        }
+        if (session != null && editorAction != null && isPrimaryEditorConnection?.invoke(ic) == true) {
+            return session.performAction(editorAction) == EditExecutionResult.Executed
+        }
+        return ic.performContextMenuAction(actionId)
+    }
+
     private fun commitTextWithTracking(ic: InputConnection?, text: CharSequence, trackWord: Boolean = true) {
         if (isSuggestionDebugLoggingEnabled()) {
             Log.d("PlektraIME", "commitTextWithTracking enter: '$text', trackWord=$trackWord")
         }
         onCommitText?.invoke()
-        ic?.commitText(text, 1)
+        commitToEditor(ic, text.toString())
         if (trackWord) {
             if (isSuggestionDebugLoggingEnabled()) {
                 Log.d("PlektraIME", "commitTextWithTracking notify SC: '$text'")
@@ -115,7 +159,8 @@ class InputEventRouter(
         ctrlLatchActive: Boolean,
         editorInfo: EditorInfo?,
         currentPackageName: String?,
-        powerShortcutsEnabled: Boolean
+        powerShortcutsEnabled: Boolean,
+        allowNavMode: Boolean = true
     ): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
             // Commented out: Nav mode is now persistent and won't close on back button press
@@ -134,7 +179,7 @@ class InputEventRouter(
             return true // Consumiamo l'evento
         }
 
-        if (navModeController.isNavModeKey(keyCode)) {
+        if (allowNavMode && navModeController.isNavModeKey(keyCode)) {
             return navModeController.handleNavModeKey(
                 keyCode,
                 event,
@@ -194,13 +239,14 @@ class InputEventRouter(
         keyCode: Int,
         event: KeyEvent?,
         ctrlKeyMap: Map<Int, KeyMappingLoader.CtrlMapping>,
-        callbacks: NoEditableFieldCallbacks
+        callbacks: NoEditableFieldCallbacks,
+        allowNavMode: Boolean = true
     ): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
             return callbacks.callSuper()
         }
 
-        if (navModeController.isNavModeKey(keyCode)) {
+        if (allowNavMode && navModeController.isNavModeKey(keyCode)) {
             return navModeController.handleNavModeKey(
                 keyCode,
                 event,
@@ -268,9 +314,10 @@ class InputEventRouter(
         val clearAltOnSpaceEnabled: Boolean,
         val shiftOneShot: Boolean,
         val capsLockEnabled: Boolean,
-        val cursorUpdateDelayMs: Long,
         val altMappingsOverride: Map<Int, String>? = null,
-        val shouldDisableSmartFeatures: Boolean = false
+        val shouldDisableSmartFeatures: Boolean = false,
+        val isPasswordField: Boolean = false,
+        val punctuationCheckedFor: String? = null
     )
 
     data class EditableFieldKeyDownControllers(
@@ -282,6 +329,7 @@ class InputEventRouter(
     )
 
     data class EditableFieldKeyDownHandlingCallbacks(
+        val scheduleCursorRefresh: () -> Unit,
         val updateStatusBar: () -> Unit,
         val refreshStatusBar: () -> Unit,
         val disableShiftOneShot: () -> Unit,
@@ -471,7 +519,7 @@ class InputEventRouter(
                 ctrlOneShot = params.ctrlOneShot,
                 altLatchActive = altLatchActive,
                 altMappingsOverride = params.altMappingsOverride,
-                cursorUpdateDelayMs = params.cursorUpdateDelayMs,
+                scheduleCursorRefresh = callbacks.scheduleCursorRefresh,
                 shiftPressed = params.capsLockEnabled || params.shiftOneShot || event?.isShiftPressed == true || params.shiftPressed,
                 onSymbolCommitted = callbacks.disableShiftOneShot,
                 updateStatusBar = callbacks.updateStatusBar,
@@ -482,37 +530,11 @@ class InputEventRouter(
             return EditableFieldRoutingResult.Consume
         }
 
+        // Ctrl shortcuts take precedence over Alt one-shot/latch so Ctrl+A/C/V/X/Z never insert
+        // Alt characters (fixes plektra#265).
         // A software Ctrl layer is drawn ahead of Alt (AospKeyboardView.previewLabelFor).
-        // Routing must follow that layer, or Alt+software-Ctrl+A inserts "@" instead of select-all (#265).
         val softwareCtrlLayerActive = effectiveCtrlActive &&
             ((event?.flags ?: 0) and KeyEvent.FLAG_SOFT_KEYBOARD) != 0
-        if (!passThroughAltBoundary && !softwareCtrlLayerActive && (event?.isAltPressed == true || altLatchActive || altOneShotActive)) {
-            controllers.alternateCharacterManager.cancelPendingLongPress(keyCode)
-            if (altOneShotActive) {
-                callbacks.clearAltOneShot()
-                callbacks.refreshStatusBar()
-                altOneShotActive = false
-            }
-
-            if (keyCode == KeyEvent.KEYCODE_BACK) {
-                return EditableFieldRoutingResult.CallSuper
-            }
-
-            if (
-                handleAltModifiedKey(
-                    keyCode = keyCode,
-                    event = event,
-                    inputConnection = ic,
-                    alternateCharacterManager = controllers.alternateCharacterManager,
-                    altMappingsOverride = params.altMappingsOverride,
-                    updateStatusBar = callbacks.updateStatusBar,
-                    callSuperWithKey = callbacks.callSuperWithKey
-                )
-            ) {
-                return EditableFieldRoutingResult.Consume
-            }
-        }
-
         if (event?.isCtrlPressed == true || params.ctrlLatchActive || params.ctrlOneShot ||
             (params.isNumericField && effectiveCtrlActive) || softwareCtrlLayerActive) {
             if (
@@ -538,6 +560,69 @@ class InputEventRouter(
                     callbacks.clearAltOneShot()
                     callbacks.refreshStatusBar()
                     altOneShotActive = false
+                }
+                // Smart toggle: a tap-latched Ctrl is done after one shortcut (cursor moves keep it).
+                // On-screen keys carry the latched Ctrl in their meta state; only a physical
+                // chord means Ctrl is held. The mapping is the one the shortcut ran with.
+                val isSoftwareEvent = ((event?.flags ?: 0) and KeyEvent.FLAG_SOFT_KEYBOARD) != 0
+                val physicalCtrlChord = !isSoftwareEvent && event?.isCtrlPressed == true
+                val ctrlMapping = params.ctrlKeyMap[ctrlShortcutKeyCode(keyCode)]
+                if (
+                    params.ctrlLatchActive && !params.ctrlLatchFromNavMode &&
+                    !physicalCtrlChord && !params.ctrlPressed && !params.ctrlPhysicallyPressed &&
+                    !SmartModifierToggle.isNavigation(ctrlMapping?.type, ctrlMapping?.value) &&
+                    SettingsManager.getCtrlTapLatches(context) &&
+                    SettingsManager.getSmartCtrlOffAfterShortcut(context)
+                ) {
+                    controllers.modifierStateController.clearCtrlState()
+                    callbacks.updateStatusBar()
+                }
+                return EditableFieldRoutingResult.Consume
+            }
+        }
+
+        if (!passThroughAltBoundary && !softwareCtrlLayerActive && (event?.isAltPressed == true || altLatchActive || altOneShotActive)) {
+            controllers.alternateCharacterManager.cancelPendingLongPress(keyCode)
+            if (altOneShotActive) {
+                callbacks.clearAltOneShot()
+                callbacks.refreshStatusBar()
+                altOneShotActive = false
+            }
+
+            if (keyCode == KeyEvent.KEYCODE_BACK) {
+                return EditableFieldRoutingResult.CallSuper
+            }
+
+            // Smart toggle: a latched Alt and an opening quote or bracket mean words come next.
+            // Decided before the commit, so the text before the cursor is the text before it.
+            val smartAltOff = altLatchActive &&
+                SettingsManager.getSmartAltOffAfterOpening(context) &&
+                controllers.alternateCharacterManager.resolveAltText(keyCode, params.altMappingsOverride)
+                    ?.let { typed ->
+                        SmartModifierToggle.opensQuoteOrBracket(typed) {
+                            when {
+                                // The space deferred after punctuation lands right before it
+                                DeferredPunctuationSpaceTracker.spaceComesBefore(typed) -> " "
+                                // A password field's text is not read for this
+                                params.isPasswordField -> null
+                                else -> ic?.getTextBeforeCursor(1, 0)
+                            }
+                        }
+                    } == true
+            if (
+                handleAltModifiedKey(
+                    keyCode = keyCode,
+                    event = event,
+                    inputConnection = ic,
+                    alternateCharacterManager = controllers.alternateCharacterManager,
+                    altMappingsOverride = params.altMappingsOverride,
+                    updateStatusBar = callbacks.updateStatusBar,
+                    callSuperWithKey = callbacks.callSuperWithKey
+                )
+            ) {
+                if (smartAltOff) {
+                    controllers.modifierStateController.clearAltState()
+                    callbacks.updateStatusBar()
                 }
                 return EditableFieldRoutingResult.Consume
             }
@@ -570,7 +655,7 @@ class InputEventRouter(
             callbacks.getCharacterFromLayout(keyCode, event, effectiveShiftForLongPress)
         }
         fun supportsLongPress(mode: String): Boolean = when (mode) {
-            "shift" -> event != null && event.unicodeChar != 0 && event.unicodeChar.toChar().isLetter()
+            "shift" -> AlternateCharacterManager.eventAllowsShiftLongPress(event)
             "variations" -> charForLongPress != null && controllers.variationStateController.hasVariationsFor(charForLongPress)
             "sym", "sym_symbols", "sym_emoji" -> controllers.alternateCharacterManager.hasSymLongPressMapping(
                 keyCode = keyCode,
@@ -585,19 +670,6 @@ class InputEventRouter(
                 (longPressCycleNext != null && supportsLongPress(longPressCycleNext))
             )
 
-        if (
-            controllers.textInputController.handleSpacedHyphenToEnDash(
-                keyCode = keyCode,
-                inputConnection = ic,
-                shouldDisableSmartPunctuation = params.shouldDisableSmartFeatures
-            )
-        ) {
-            Handler(Looper.getMainLooper()).postDelayed({
-                callbacks.updateStatusBar()
-            }, params.cursorUpdateDelayMs)
-            return EditableFieldRoutingResult.Consume
-        }
-
         val smartReplacementText = when {
             keyCode == KeyEvent.KEYCODE_SPACE -> " "
             LayoutMappingRepository.isMapped(keyCode) -> LayoutMappingRepository.getCharacterStringWithModifiers(
@@ -609,32 +681,15 @@ class InputEventRouter(
             event?.unicodeChar?.takeIf { it != 0 } != null -> event.unicodeChar.toChar().toString()
             else -> ""
         }
-        if (
-            controllers.textInputController.handlePendingMidWordQuoteToApostrophe(
-                typedText = smartReplacementText,
-                inputConnection = ic,
-                shouldDisableSmartPunctuation = params.shouldDisableSmartFeatures
+        // A modifier or layout override can change the text after the main
+        // pipeline. Only that new output needs another look at the editor.
+        if (params.punctuationCheckedFor != smartReplacementText &&
+            handleSmartPunctuation(
+                keyCode, smartReplacementText, ic, params.shouldDisableSmartFeatures,
+                controllers.textInputController
             )
         ) {
-            suggestionController?.onCharacterCommitted("'", ic)
-            if (smartReplacementText.isNotEmpty()) {
-                suggestionController?.onCharacterCommitted(smartReplacementText, ic)
-            }
-            Handler(Looper.getMainLooper()).postDelayed({
-                callbacks.updateStatusBar()
-            }, params.cursorUpdateDelayMs)
-            return EditableFieldRoutingResult.Consume
-        }
-        if (
-            controllers.textInputController.handleSmartQuoteReplacement(
-                typedText = smartReplacementText,
-                inputConnection = ic,
-                shouldDisableSmartPunctuation = params.shouldDisableSmartFeatures
-            )
-        ) {
-            Handler(Looper.getMainLooper()).postDelayed({
-                callbacks.updateStatusBar()
-            }, params.cursorUpdateDelayMs)
+            callbacks.scheduleCursorRefresh()
             return EditableFieldRoutingResult.Consume
         }
 
@@ -656,9 +711,7 @@ class InputEventRouter(
                     callbacks.disableShiftOneShot()
                     shiftOneShotActive = false
                 }
-                Handler(Looper.getMainLooper()).postDelayed({
-                    callbacks.updateStatusBar()
-                }, params.cursorUpdateDelayMs)
+                callbacks.scheduleCursorRefresh()
                 return EditableFieldRoutingResult.Consume
             }
         }
@@ -694,9 +747,7 @@ class InputEventRouter(
                 if (shouldTrackImmediately && trackedChar.isNotEmpty() && trackedChar[0].isLetter()) {
                     suggestionController?.onCharacterCommitted(trackedChar, ic)
                 }
-                Handler(Looper.getMainLooper()).postDelayed({
-                    callbacks.updateStatusBar()
-                }, params.cursorUpdateDelayMs)
+                callbacks.scheduleCursorRefresh()
             }
             if (wasShiftOneShot) {
                 callbacks.disableShiftOneShot()
@@ -716,9 +767,7 @@ class InputEventRouter(
             if (char.isNotEmpty() && char[0].isLetter()) {
                 callbacks.disableShiftOneShot()
                 commitTextWithTracking(ic, char)
-                Handler(Looper.getMainLooper()).postDelayed({
-                    callbacks.updateStatusBar()
-                }, params.cursorUpdateDelayMs)
+                callbacks.scheduleCursorRefresh()
                 return EditableFieldRoutingResult.Consume
             }
         }
@@ -732,9 +781,7 @@ class InputEventRouter(
             )
             if (char.isNotEmpty() && char[0].isLetter()) {
                 commitTextWithTracking(ic, char)
-                Handler(Looper.getMainLooper()).postDelayed({
-                    callbacks.updateStatusBar()
-                }, params.cursorUpdateDelayMs)
+                callbacks.scheduleCursorRefresh()
                 return EditableFieldRoutingResult.Consume
             }
         }
@@ -752,9 +799,7 @@ class InputEventRouter(
         if (charForVariations != null) {
             if (controllers.variationStateController.hasVariationsFor(charForVariations)) {
                 commitTextWithTracking(ic, charForVariations.toString())
-                Handler(Looper.getMainLooper()).postDelayed({
-                    callbacks.updateStatusBar()
-                }, params.cursorUpdateDelayMs)
+                callbacks.scheduleCursorRefresh()
                 return EditableFieldRoutingResult.Consume
             }
         }
@@ -775,9 +820,7 @@ class InputEventRouter(
             if (!callbacks.handleBoundaryText(mappedText, ic)) {
                 commitTextWithTracking(ic, mappedText)
             }
-            Handler(Looper.getMainLooper()).postDelayed({
-                callbacks.updateStatusBar()
-            }, params.cursorUpdateDelayMs)
+            callbacks.scheduleCursorRefresh()
             return EditableFieldRoutingResult.Consume
         }
 
@@ -794,9 +837,7 @@ class InputEventRouter(
                     Log.d("PlektraIME", "layout commit: '$char'")
                 }
                 commitTextWithTracking(ic, char)
-                Handler(Looper.getMainLooper()).postDelayed({
-                    callbacks.updateStatusBar()
-                }, params.cursorUpdateDelayMs)
+                callbacks.scheduleCursorRefresh()
                 return EditableFieldRoutingResult.Consume
             }
         }
@@ -812,9 +853,7 @@ class InputEventRouter(
                     Log.d("PlektraIME", "fallback commit: '$ch'")
                 }
                 commitTextWithTracking(ic, ch.toString())
-                Handler(Looper.getMainLooper()).postDelayed({
-                    callbacks.updateStatusBar()
-                }, params.cursorUpdateDelayMs)
+                callbacks.scheduleCursorRefresh()
                 return EditableFieldRoutingResult.Consume
             }
         }
@@ -846,7 +885,7 @@ class InputEventRouter(
             altActive
 
         if (shiftTrigger || altTrigger) {
-            inputConnection.deleteSurroundingText(0, 1)
+            deleteSurroundingInEditor(inputConnection, 0, 1)
             return true
         }
 
@@ -857,7 +896,7 @@ class InputEventRouter(
         ) {
             val textBefore = inputConnection.getTextBeforeCursor(1, 0)
             if (textBefore?.isEmpty() == true) {
-                inputConnection.deleteSurroundingText(0, 1)
+                deleteSurroundingInEditor(inputConnection, 0, 1)
                 return true
             }
         }
@@ -870,6 +909,49 @@ class InputEventRouter(
         resolvedUppercase: Boolean
     ): Boolean {
         return resolvedUppercase && mapping.taps.drop(1).any { it.uppercase == "ẞ" }
+    }
+
+    fun onAltCharCommitted(char: Char) {
+        // The boundary path has already prepared a colon's space or cleared it for a shortcode.
+        if (char != ':') DeferredPunctuationSpaceTracker.onTextCommitted(context, char.toString())
+    }
+
+    private fun handleShortcodeColon(input: InputConnection, updateStatusBar: () -> Unit): Boolean {
+        val controller = textExpansionController ?: return false
+        return controller.handleShortcodeColon(input) {
+            onCommitText?.invoke()
+            val committed = commitToEditor(input, ":")
+            if (committed) {
+                onShortcodeColonCommitted?.invoke()
+                DeferredPunctuationSpaceTracker.clear()
+                AutoSpaceTracker.clear()
+                suggestionController?.onContextReset()
+                updateStatusBar()
+            }
+            committed
+        }
+    }
+
+    // Explicit comma spacing still applies when ordinary text has autocorrection off.
+    // Restricted and raw fields disable both routes and must get the literal comma.
+    private fun useStandaloneCorrection(shouldDisableSuggestions: Boolean, isAutoCorrectEnabled: Boolean) =
+        if (shouldDisableSuggestions) isAutoCorrectEnabled else suggestionController == null
+
+    private fun handleSmartPunctuation(
+        keyCode: Int,
+        text: String,
+        editor: InputConnection?,
+        disabled: Boolean,
+        controller: TextInputController
+    ): Boolean {
+        if (disabled) return false
+        if (controller.handleSpacedHyphenToEnDash(keyCode, editor, disabled)) return true
+        if (controller.handlePendingMidWordQuoteToApostrophe(text, editor, disabled)) {
+            suggestionController?.onCharacterCommitted("'", editor)
+            suggestionController?.onCharacterCommitted(text, editor)
+            return true
+        }
+        return controller.handleSmartQuoteReplacement(text, editor, disabled)
     }
 
     fun handleTextInputPipeline(
@@ -901,12 +983,6 @@ class InputEventRouter(
             '’', '‘', 'ʼ' -> '\''
             else -> typedCharRaw
         }
-        val prevCharRaw = inputConnection?.getTextBeforeCursor(1, 0)?.lastOrNull()
-        val prevChar = when (prevCharRaw) {
-            '’', '‘', 'ʼ' -> '\''
-            else -> prevCharRaw
-        }
-        val isWordApostrophe = typedChar == '\'' && prevChar?.isLetterOrDigit() == true
         val isBoundaryKey = isSpaceKey || isEnterKey
         // Apostrophe is never a boundary/punctuation for suggestions.
         val boundarySet = rocks.pkb.plektra.core.Punctuation.BOUNDARY
@@ -915,7 +991,9 @@ class InputEventRouter(
             typedChar != '\''
 
         // Keep suggestions alive for in-word apostrophes (e.g., "we'" → "we'll").
-        if (isWordApostrophe && !shouldDisableSuggestions) {
+        if (typedChar == '\'' && !shouldDisableSuggestions &&
+            inputConnection?.getTextBeforeCursor(1, 0)?.lastOrNull()?.isLetterOrDigit() == true
+        ) {
             handleInWordApostrophe(inputConnection, pendingApostrophe = true)
         }
 
@@ -925,9 +1003,8 @@ class InputEventRouter(
         }
 
         // Try new dictionary-based auto-replace undo first (if experimental suggestions enabled)
-        if (keyCode == KeyEvent.KEYCODE_DEL && 
-            SettingsManager.isExperimentalSuggestionsEnabled(context) &&
-            SettingsManager.getAutoReplaceOnSpaceEnter(context)) {
+        if (keyCode == KeyEvent.KEYCODE_DEL &&
+            SettingsManager.isAutoReplaceOnSpaceEnterActive(context)) {
             
             val sc = suggestionController
             if (sc != null) {
@@ -970,46 +1047,27 @@ class InputEventRouter(
             return true
         }
 
-        if (
-            textInputController.handleSpacedHyphenToEnDash(
-                keyCode = keyCode,
-                inputConnection = inputConnection,
-                shouldDisableSmartPunctuation = inputContextState?.shouldDisableSmartFeatures == true
+        if (handleSmartPunctuation(
+                keyCode, if (isSpaceKey) " " else keyText, inputConnection,
+                inputContextState?.shouldDisableSmartFeatures == true, textInputController
             )
-        ) {
-            return true
-        }
+        ) return true
 
-        val smartReplacementTextForPipeline = if (isSpaceKey) " " else keyText
-        if (
-            textInputController.handlePendingMidWordQuoteToApostrophe(
-                typedText = smartReplacementTextForPipeline,
-                inputConnection = inputConnection,
-                shouldDisableSmartPunctuation = inputContextState?.shouldDisableSmartFeatures == true
-            )
-        ) {
-            suggestionController?.onCharacterCommitted("'", inputConnection)
-            if (smartReplacementTextForPipeline.isNotEmpty()) {
-                suggestionController?.onCharacterCommitted(smartReplacementTextForPipeline, inputConnection)
-            }
-            return true
-        }
-
-        if (
-            textInputController.handleSmartQuoteReplacement(
-                typedText = smartReplacementTextForPipeline,
-                inputConnection = inputConnection,
-                shouldDisableSmartPunctuation = inputContextState?.shouldDisableSmartFeatures == true
-            )
-        ) {
-            return true
-        }
+        // A space uses the same pre-edit text for capitalization and word completion.
+        // Leave selection replacements and clipped sentence boundaries to the editor.
+        val session = editorSession
+        val beforeSpace = if (isSpaceKey && !shouldDisableSuggestions && session != null &&
+            session.selectionStart >= 64 && session.selectionStart == session.selectionEnd &&
+            inputConnection != null && isPrimaryEditorConnection?.invoke(inputConnection) == true
+        ) suggestionController?.readBoundaryPrefix(inputConnection) else null
+        val sentencePrefix = beforeSpace?.takeIf(AutoCapitalizeHelper::hasSentenceContext)
 
         // Handle auto-capitalization after period (if enabled)
         textInputController.handleAutoCapAfterPeriod(
             keyCode,
             inputConnection,
             shouldDisableAutoCapitalize,
+            beforeCursor = sentencePrefix,
             onStatusBarUpdate = updateStatusBar
         )
 
@@ -1028,7 +1086,8 @@ class InputEventRouter(
                 context = context,
                 state = inputContextState,
                 inputConnection = inputConnection,
-                keyCode = keyCode
+                keyCode = keyCode,
+                beforeCursor = sentencePrefix
             )
             if (shouldCap) {
                 if (enableShiftOneShot()) {
@@ -1111,9 +1170,12 @@ class InputEventRouter(
             return false
         }
 
+        if (typedChar == ':' && inputConnection != null && handleShortcodeColon(inputConnection, updateStatusBar)) {
+            return true
+        }
         if (
             (isBoundaryKey || isPunctuation) &&
-            (shouldDisableSuggestions || suggestionController == null) &&
+            useStandaloneCorrection(shouldDisableSuggestions, isAutoCorrectEnabled) &&
             autoCorrectionManager.handleBoundaryKey(
                 keyCode,
                 event,
@@ -1128,24 +1190,26 @@ class InputEventRouter(
             suggestionController?.onContextReset()
             return true
         }
-        if (
-            isPunctuation &&
-            SettingsManager.shouldApplyFrenchPunctuationSpacing(context) &&
-            inputConnection != null &&
-            rocks.pkb.plektra.core.Punctuation.commitFrenchSpacedPunctuation(inputConnection, typedChar)
-        ) {
-            suggestionController?.onContextReset()
-            return true
+        if (isPunctuation && inputConnection != null && SettingsManager.shouldApplyFrenchPunctuationSpacing(context)) {
+            rocks.pkb.plektra.core.Punctuation.tryFrenchSpacing(inputConnection, typedChar)?.let { accepted ->
+                if (accepted) suggestionController?.onContextReset()
+                else DeferredPunctuationSpaceTracker.restoreAfterRejection()
+                return true
+            }
         }
 
         // Handle suggestions on boundary keys/punctuation (if suggestions enabled)
         if (!shouldDisableSuggestions && inputConnection != null && (isBoundaryKey || isPunctuation) && suggestionController != null) {
-            return suggestionController?.onBoundaryKey(
+            val result = suggestionController?.onBoundaryKey(
                 keyCode,
                 event,
                 inputConnection,
-                boundaryCharOverride = typedChar.takeIf { isPunctuation }
-            )?.committed == true
+                boundaryCharOverride = typedChar.takeIf { isPunctuation },
+                beforeCursor = beforeSpace
+            )
+            // A declined punctuation edit must not reach layout dispatch a second time.
+            // A repeated space, on the other hand, still belongs to the normal key path.
+            return isPunctuation || result?.committed == true
         }
 
         autoCorrectionManager.handleAcceptOrResetOnOtherKeys(
@@ -1173,8 +1237,10 @@ class InputEventRouter(
             return false
         }
 
+        if (boundaryChar == ':' && handleShortcodeColon(input, updateStatusBar)) return true
+
         if (
-            (shouldDisableSuggestions || suggestionController == null) &&
+            useStandaloneCorrection(shouldDisableSuggestions, isAutoCorrectEnabled) &&
             autoCorrectionManager.handleBoundaryKey(
                 keyCode = KeyEvent.KEYCODE_UNKNOWN,
                 event = null,
@@ -1192,13 +1258,16 @@ class InputEventRouter(
             return true
         }
 
-        if (
-            SettingsManager.shouldApplyFrenchPunctuationSpacing(context) &&
-            rocks.pkb.plektra.core.Punctuation.commitFrenchSpacedPunctuation(input, boundaryChar)
-        ) {
-            suggestionController?.onContextReset()
-            updateStatusBar()
-            return true
+        if (SettingsManager.shouldApplyFrenchPunctuationSpacing(context)) {
+            rocks.pkb.plektra.core.Punctuation.tryFrenchSpacing(input, boundaryChar)?.let { accepted ->
+                if (accepted) {
+                    suggestionController?.onContextReset()
+                    updateStatusBar()
+                } else {
+                    DeferredPunctuationSpaceTracker.restoreAfterRejection()
+                }
+                return true
+            }
         }
 
         val controller = suggestionController
@@ -1230,7 +1299,7 @@ class InputEventRouter(
         ctrlOneShot: Boolean,
         altLatchActive: Boolean,
         altMappingsOverride: Map<Int, String>? = null,
-        cursorUpdateDelayMs: Long,
+        scheduleCursorRefresh: () -> Unit,
         updateStatusBar: () -> Unit,
         handleBoundaryText: (String, InputConnection?) -> Boolean = { _, _ -> false },
         callSuper: () -> Boolean,
@@ -1255,11 +1324,9 @@ class InputEventRouter(
                     if (dpadKeyCode != null) {
                         sendModifiedKeyEvent(ic, dpadKeyCode, ctrl = false, shift = false)
                     } else {
-                        ic.commitText(altChar, 1)
+                        commitToEditor(ic, altChar)
                     }
-                    Handler(Looper.getMainLooper()).postDelayed({
-                        updateStatusBar()
-                    }, cursorUpdateDelayMs)
+                    scheduleCursorRefresh()
                     return true
                 }
             }
@@ -1316,7 +1383,7 @@ class InputEventRouter(
 
         // Consume Alt+Space to avoid Android's symbol picker and just insert a space.
         if (keyCode == KeyEvent.KEYCODE_SPACE) {
-            ic.commitText(" ", 1)
+            commitToEditor(ic, " ")
             updateStatusBar()
             return true
         }
@@ -1370,12 +1437,7 @@ class InputEventRouter(
         val isSoftwareEvent = ((event?.flags ?: 0) and KeyEvent.FLAG_SOFT_KEYBOARD) != 0
         val isPhysicalCtrlCombo = !isSoftwareEvent && (event?.isCtrlPressed == true || ctrlPhysicallyPressed)
         val useNavModeForHeldCtrl = SettingsManager.getNavModeCtrlHoldEnabled(context)
-        val useLayoutAwareCtrlShortcuts = SettingsManager.getLayoutAwareCtrlShortcutsEnabled(context)
-        val shortcutKeyCode = if (useLayoutAwareCtrlShortcuts) {
-            resolveLayoutShortcutKeyCode(keyCode)
-        } else {
-            keyCode
-        }
+        val shortcutKeyCode = ctrlShortcutKeyCode(keyCode)
         val usesPhysicalNavGrid = ctrlLatchFromNavMode ||
             (isPhysicalCtrlCombo && useNavModeForHeldCtrl)
         val mappingKeyCode = if (usesPhysicalNavGrid) keyCode else shortcutKeyCode
@@ -1595,7 +1657,7 @@ class InputEventRouter(
                                     outputKeyCode = null,
                                     outputKeyCodeName = ctrlMapping.value
                                 )
-                                ic.performContextMenuAction(actionId)
+                                performContextActionInEditor(ic, actionId)
                                 return true
                             }
                             // Unknown action: let the target app handle the original Ctrl combo.
@@ -1755,6 +1817,14 @@ class InputEventRouter(
             this == KeyEvent.KEYCODE_PAGE_UP ||
             this == KeyEvent.KEYCODE_PAGE_DOWN
     }
+
+    /** The key whose Ctrl shortcut runs: with layout-aware shortcuts, the letter the key types. */
+    private fun ctrlShortcutKeyCode(keyCode: Int): Int =
+        if (SettingsManager.getLayoutAwareCtrlShortcutsEnabled(context)) {
+            resolveLayoutShortcutKeyCode(keyCode)
+        } else {
+            keyCode
+        }
 
     private fun resolveLayoutShortcutKeyCode(keyCode: Int): Int {
         val mappedChar = LayoutMappingRepository.getCharacter(keyCode, isShift = false)

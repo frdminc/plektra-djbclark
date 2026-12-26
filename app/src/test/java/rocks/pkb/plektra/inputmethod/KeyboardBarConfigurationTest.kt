@@ -1,8 +1,12 @@
 package rocks.pkb.plektra.inputmethod
 
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnectionWrapper
+import android.widget.EditText
 import rocks.pkb.plektra.KeyboardBarConfiguration
 import rocks.pkb.plektra.SettingsManager
+import rocks.pkb.plektra.data.variation.VariationRepository
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -31,6 +35,69 @@ class KeyboardBarConfigurationTest {
         ctrlLatchFromNavMode = false, altLatchActive = false, altPhysicallyPressed = false,
         altOneShot = false, symPage = 0
     )
+
+    @Test fun closingAnAlreadyCollapsedSymbolSurfaceDoesNotRequestAnotherLayout() {
+        val controller = StatusBarController(context, StatusBarController.Mode.INPUT_VIEW)
+        val surface = android.widget.FrameLayout(context)
+        val params = android.widget.LinearLayout.LayoutParams(100, 200, 1f)
+        surface.layoutParams = params
+        val reset = StatusBarController::class.java.getDeclaredMethod(
+            "resetSymSurfaceToLedOnly", android.widget.FrameLayout::class.java
+        ).apply { isAccessible = true }
+        reset.invoke(controller, surface)
+        assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, params.width)
+        assertEquals(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, params.height)
+        assertEquals(0f, params.weight)
+        surface.measure(0, 0)
+        surface.layout(0, 0, 100, 20)
+        assertFalse(surface.isLayoutRequested)
+        reset.invoke(controller, surface)
+        assertFalse(surface.isLayoutRequested)
+    }
+
+    @Test fun softwareRailStaysOffAfterEditingOtherIndicatorsAndAfterReset() {
+        val bottom = SettingsManager.MODIFIER_INDICATOR_BOTTOM_STRIP
+        val menu = SettingsManager.MODIFIER_INDICATOR_MENU_BAR
+        val normal = { KeyboardBarConfiguration.read(context, software = true).presentation(false) }
+        val slim = { KeyboardBarConfiguration.read(context, software = true).presentation(true) }
+        SettingsManager.setModifierIndicators(context, setOf(bottom, menu), bottomExplicit = false)
+        assertFalse(normal().bottomIndicators)
+        assertFalse(slim().bottomIndicators)
+        assertTrue(SettingsManager.getModifierIndicatorShowsMenuBar(context))
+        SettingsManager.setModifierIndicators(context, setOf(bottom))
+        assertTrue(normal().bottomIndicators)
+        assertFalse(slim().bottomIndicators)
+        val defaults = SettingsManager.getDefaultKeyboardBarProfile(true)
+        KeyboardBarConfiguration.setSlimProfile(context, defaults)
+        assertTrue(slim().bottomIndicators)
+        SettingsManager.resetModifierIndicators(context)
+        assertFalse(normal().bottomIndicators)
+        assertTrue(slim().bottomIndicators)
+        KeyboardBarConfiguration.setSlimProfile(context, defaults, bottomExplicit = false)
+        assertFalse(slim().bottomIndicators)
+        assertTrue(KeyboardBarConfiguration.read(context).presentation(false).bottomIndicators)
+        assertTrue(KeyboardBarConfiguration.read(context).presentation(true).bottomIndicators)
+        SettingsManager.getPreferences(context).edit()
+            .putString(SettingsManager.KEY_MODIFIER_INDICATOR_MODE, bottom).apply()
+        assertTrue(normal().bottomIndicators)
+        assertFalse(slim().bottomIndicators)
+    }
+
+    @Test fun softwareRailRequiresAnExplicitChoiceAndLeavesHardwareAlone() {
+        for (slim in listOf(false, true)) {
+            assertTrue(KeyboardBarConfiguration.read(context).presentation(slim).bottomIndicators)
+            assertFalse(KeyboardBarConfiguration.read(context, software = true).presentation(slim).bottomIndicators)
+        }
+        val slim = KeyboardBarConfiguration.read(context).slimProfile
+        KeyboardBarConfiguration.setSlimProfile(context, slim.copy(actions = true), bottomExplicit = false)
+        assertFalse(KeyboardBarConfiguration.read(context, software = true).presentation(true).bottomIndicators)
+        SettingsManager.setModifierIndicators(context, setOf(SettingsManager.MODIFIER_INDICATOR_BOTTOM_STRIP))
+        assertTrue(KeyboardBarConfiguration.read(context, software = true).presentation(false).bottomIndicators)
+        KeyboardBarConfiguration.setSlimProfile(context, slim.copy(bottomIndicators = false))
+        assertFalse(KeyboardBarConfiguration.read(context, software = true).presentation(true).bottomIndicators)
+        KeyboardBarConfiguration.setSlimProfile(context, slim.copy(bottomIndicators = true))
+        assertTrue(KeyboardBarConfiguration.read(context, software = true).presentation(true).bottomIndicators)
+    }
 
     @Test fun slimOnlySuppressesActionsAndKeepsNormalConfiguration() {
         val config = KeyboardBarConfiguration(true, true, true, true, true)
@@ -89,6 +156,63 @@ class KeyboardBarConfigurationTest {
         controller.update(snapshot())
         assertEquals(View.GONE, controller.getLayout()!!.visibility)
         assertEquals(0, controller.getLayout()!!.layoutParams.height)
+    }
+
+    @Test fun activeHardwareEditorKeepsItsHeightAcrossEmptyPredictionsAndSymChords() {
+        SettingsManager.setSuggestionsEnabled(context, true)
+        SettingsManager.setExperimentalSuggestionsEnabled(context, true)
+        SettingsManager.setModifierIndicators(context, emptySet())
+        val editor = RecordingConnection()
+        val word = snapshot().copy(suggestions = listOf("again", "against", "age"))
+        for (mode in StatusBarController.Mode.entries) {
+            for (arrangement in rocks.pkb.plektra.KeyboardBarArrangement.entries) {
+                KeyboardBarConfiguration.setArrangement(context, arrangement)
+                SettingsManager.setStatusBarVariationsEnabled(context, true)
+                val controller = StatusBarController(context, mode)
+                controller.update(word, inputConnection = editor.connection)
+                val root = controller.getLayout()!!
+                val height = measuredHeight(root)
+                assertTrue(height > 0)
+                assertTrue("again" in visibleLabels(root))
+                for (state in listOf(snapshot().copy(symPhysicallyPressed = true), snapshot(), word)) {
+                    controller.update(state, inputConnection = editor.connection)
+                    assertEquals(View.VISIBLE, root.visibility)
+                    assertEquals("$mode $arrangement", height, measuredHeight(root))
+                    assertEquals(state == word, "again" in visibleLabels(root))
+                }
+            }
+        }
+    }
+
+    @Test fun suggestionsOnlyRowClearsActionsAndRespectsFieldAndProfileVisibility() {
+        SettingsManager.setSuggestionsEnabled(context, true)
+        SettingsManager.setExperimentalSuggestionsEnabled(context, true)
+        SettingsManager.setStatusBarVariationsEnabled(context, false)
+        SettingsManager.setModifierIndicators(context, emptySet())
+        val editor = RecordingConnection()
+        val controller = StatusBarController(context, StatusBarController.Mode.INPUT_VIEW)
+        fun update(state: StatusBarController.StatusSnapshot) =
+            controller.update(state, inputConnection = editor.connection)
+        update(snapshot())
+        val root = controller.getLayout()!!
+        assertEquals(View.VISIBLE, root.visibility)
+        val height = measuredHeight(root)
+        assertTrue(height > 0)
+        val word = snapshot().copy(suggestions = listOf("again", "against", "age"))
+        update(word)
+        val tiles = slotViews(root, word.suggestions)
+        assertEquals(height, measuredHeight(root))
+        update(snapshot())
+        assertEquals(height, measuredHeight(root))
+        assertTrue(tiles.none { it.isClickable || it.isLongClickable })
+        assertFalse("again" in visibleLabels(root))
+        update(word.copy(shouldDisableSuggestions = true))
+        assertEquals(View.GONE, root.visibility)
+        update(word)
+        assertEquals(View.VISIBLE, root.visibility)
+        SettingsManager.setSuggestionsEnabled(context, false)
+        update(word)
+        assertEquals(View.GONE, root.visibility)
     }
 
     @Test fun actionsFirstMovesSnippetRowBelowActionsAndKeepsIndicatorsLast() {
@@ -250,21 +374,79 @@ class KeyboardBarConfigurationTest {
     }
 
     private class RecordingConnection {
+        private val editor = EditText(RuntimeEnvironment.getApplication()).apply {
+            // An empty current word in mid-sentence keeps suggestion casing unchanged.
+            setText("word ")
+            setSelection(text.length)
+        }
         val calls = mutableListOf<String>()
-        val connection: android.view.inputmethod.InputConnection = java.lang.reflect.Proxy.newProxyInstance(
-            android.view.inputmethod.InputConnection::class.java.classLoader,
-            arrayOf(android.view.inputmethod.InputConnection::class.java)
-        ) { _, method, args ->
-            when (method.name) {
-                "commitText" -> calls += "commit:${args!![0]}"
-                "deleteSurroundingText" -> calls += "delete:${args!![0]},${args[1]}"
+        val connection = object : InputConnectionWrapper(checkNotNull(editor.onCreateInputConnection(EditorInfo())), false) {
+            override fun setComposingRegion(start: Int, end: Int): Boolean {
+                calls += "region:$start,$end"
+                return super.setComposingRegion(start, end)
             }
-            when (method.returnType) {
-                java.lang.Boolean.TYPE -> true
-                Integer.TYPE -> 0
-                else -> null
+
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                calls += "commit:$text"
+                return super.commitText(text, newCursorPosition)
             }
-        } as android.view.inputmethod.InputConnection
+
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                calls += "delete:$beforeLength,$afterLength"
+                return super.deleteSurroundingText(beforeLength, afterLength)
+            }
+
+            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean =
+                error("Unexpected deletion by code point")
+        }
+
+        fun reset() {
+            editor.setText("word ")
+            editor.setSelection(editor.text.length)
+        }
+
+        fun assertSuggestion(expected: String) {
+            assertEquals(listOf("commit:$expected", "commit: "), calls)
+            assertEquals("word $expected ", editor.text.toString())
+            assertEquals(editor.text.length, editor.selectionStart)
+            assertEquals(editor.selectionStart, editor.selectionEnd)
+        }
+
+        fun assertWrongBaseUnchanged(slot: View) {
+            editor.setText("Ta!")
+            editor.setSelection(2)
+            calls.clear()
+            assertTrue(slot.performClick())
+            assertTrue(calls.toString(), calls.isEmpty())
+            assertEquals("Ta!", editor.text.toString())
+            assertEquals(2, editor.selectionStart)
+            assertEquals(2, editor.selectionEnd)
+        }
+
+        fun assertVariation(slot: View, base: Char, expected: String) {
+            val prefix = "😄T"
+            editor.setText("$prefix$base!")
+            editor.setSelection(prefix.length + 1)
+            calls.clear()
+            assertTrue(slot.performClick())
+            assertEquals(expected, listOf("region:3,4", "commit:$expected"), calls)
+            assertEquals("$prefix$expected!", editor.text.toString())
+            assertEquals(prefix.length + expected.length, editor.selectionStart)
+            assertEquals(editor.selectionStart, editor.selectionEnd)
+        }
+    }
+
+    private fun withStoredVariations(values: Map<String, List<String>>, test: () -> Unit) {
+        try {
+            SettingsManager.saveVariations(context, values)
+            val stored = VariationRepository.loadVariations(context.assets, context)
+            for ((base, variants) in values) {
+                assertTrue(stored[base.single()].orEmpty().containsAll(variants))
+            }
+            test()
+        } finally {
+            SettingsManager.resetVariationsToDefault(context)
+        }
     }
 
     /** The texts of the row that holds [expected]'s first entry, in visual order; empty slots as "". */
@@ -326,10 +508,25 @@ class KeyboardBarConfigurationTest {
         val root = controller.getLayout()!!
         assertEquals(View.GONE, root.getChildAt(1).visibility)
         assertEquals(variations, variationSlotTexts(root.getChildAt(0), variations))
-        slotViews(root, variations).forEach { slot ->
-            recorder.calls.clear()
-            assertTrue(slot.performClick())
-            assertEquals(slot.text.toString(), listOf("delete:1,0", "commit:${slot.text}"), recorder.calls)
+        slotViews(root, variations).forEachIndexed { index, slot ->
+            recorder.assertVariation(slot, 'a', variations[index])
+        }
+    }
+
+    @Test fun savedUppercaseVariationsReplaceOnlyTheUppercaseBase() {
+        val uppercase = listOf("Ä", "AE", "Å")
+        withStoredVariations(mapOf("a" to listOf("ae"), "A" to uppercase)) {
+            SettingsManager.setStaticVariationBarModeEnabled(context, false)
+            SettingsManager.setDynamicVariationBarResizeToContent(context, true)
+            val controller = slimVariationsController()
+            val recorder = RecordingConnection()
+            controller.update(snapshot().copy(variations = uppercase), inputConnection = recorder.connection)
+            val root = controller.getLayout()!!
+            assertEquals(uppercase, variationSlotTexts(root.getChildAt(0), uppercase))
+            recorder.assertWrongBaseUnchanged(slotViews(root, uppercase)[1])
+            slotViews(root, uppercase).forEachIndexed { index, slot ->
+                recorder.assertVariation(slot, 'A', uppercase[index])
+            }
         }
     }
 
@@ -354,6 +551,11 @@ class KeyboardBarConfigurationTest {
 
     /** Equal labels across content kinds and connections must not keep the earlier click binding. */
     @Test fun combinedRowRebindsWhenContentKindOrConnectionChanges() {
+        val words = listOf("ab", "ac", "ad")
+        withStoredVariations(mapOf("a" to words)) { checkRowBindings(words) }
+    }
+
+    private fun checkRowBindings(words: List<String>) {
         SettingsManager.setSuggestionsEnabled(context, true)
         SettingsManager.setExperimentalSuggestionsEnabled(context, true)
         SettingsManager.setStatusBarVariationsEnabled(context, true)
@@ -363,7 +565,6 @@ class KeyboardBarConfigurationTest {
             rocks.pkb.plektra.KeyboardBarProfile(true, true, true, true, false))
         val controller = StatusBarController(context, StatusBarController.Mode.CANDIDATES_ONLY)
         controller.setSlimModeActive(true)
-        val words = listOf("ab", "ac", "ad")
         val recorder = RecordingConnection()
 
         controller.update(snapshot().copy(variations = words), inputConnection = recorder.connection)
@@ -376,21 +577,18 @@ class KeyboardBarConfigurationTest {
         recorder.calls.clear()
         slotViews(root, words)[0].performClick()
         // The word replaces the (here empty) current word and gets its trailing space.
-        assertEquals(listOf("delete:0,0", "commit:ab", "commit: "), recorder.calls)
+        recorder.assertSuggestion("ab")
 
         controller.update(snapshot().copy(variations = words), inputConnection = recorder.connection)
-        recorder.calls.clear()
-        slotViews(root, words)[0].performClick()
-        assertEquals(listOf("delete:1,0", "commit:ab"), recorder.calls)
+        recorder.assertVariation(slotViews(root, words)[0], 'a', "ab")
 
         // A click resets the row's cache, so render with the first connection again before the switch.
         controller.update(snapshot().copy(variations = words), inputConnection = recorder.connection)
         val next = RecordingConnection()
         controller.update(snapshot().copy(variations = words), inputConnection = next.connection)
         recorder.calls.clear()
-        slotViews(root, words)[1].performClick()
+        next.assertVariation(slotViews(root, words)[1], 'a', "ac")
         assertEquals(emptyList<String>(), recorder.calls)
-        assertEquals(listOf("delete:1,0", "commit:ac"), next.calls)
     }
 
     @Test fun sharedRowCommitsSnippetAndSuppressesSeparateActionsRow() {
@@ -444,8 +642,7 @@ class KeyboardBarConfigurationTest {
         val labels = visibleLabels(root)
         assertTrue(labels.containsAll(variations))
         assertFalse(labels.contains("alphabet"))
-        slotViews(root, variations).first().performClick()
-        assertEquals(listOf("delete:1,0", "commit:à"), recorder.calls)
+        recorder.assertVariation(slotViews(root, variations).first(), 'a', "à")
     }
 
     /** Without word suggestions the row keeps every variation in order, whatever the precedence. */
@@ -488,14 +685,14 @@ class KeyboardBarConfigurationTest {
         assertFalse(visibleLabels(root).contains("é"))
         recorder.calls.clear()
         slotViews(root, listOf("fenêtre"))[1].performClick()
-        assertEquals(listOf("delete:0,0", "commit:fête", "commit: "), recorder.calls)
+        recorder.assertSuggestion("fête")
 
         controller.update(snapshot().copy(variations = variations), inputConnection = recorder.connection)
         assertTrue(visibleLabels(root).containsAll(variations))
-        recorder.calls.clear()
-        slotViews(root, variations)[1].performClick()
-        assertEquals(listOf("delete:1,0", "commit:é"), recorder.calls)
+        recorder.assertVariation(slotViews(root, variations)[1], 'e', "é")
 
+        // Labels follow the word at the cursor, so leave the capitalised variation text behind.
+        recorder.reset()
         controller.update(snapshot().copy(variations = variations, suggestions = words), inputConnection = recorder.connection)
         val labels = visibleLabels(root)
         assertTrue(labels.containsAll(words))
@@ -672,6 +869,47 @@ class KeyboardBarConfigurationTest {
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
         assertTrue(view.measuredHeight >= 100)
     }
+    @Test fun changingDynamicLabelsReusesButtonsWithCurrentActionsAndEditor() {
+        SettingsManager.setStatusBarVariationsEnabled(context, true)
+        SettingsManager.setStaticVariationBarModeEnabled(context, false)
+        val bar = rocks.pkb.plektra.inputmethod.ui.VariationBarView(context, context.assets,
+            buttonRegistry = rocks.pkb.plektra.inputmethod.statusbar.StatusBarButtonRegistry())
+        val view = bar.ensureView()
+        val editor = RecordingConnection()
+        val first = listOf("à", "á")
+        val second = listOf("è", "é")
+        withStoredVariations(mapOf("a" to first, "e" to second)) {
+            bar.showVariations(snapshot().copy(variations = first), editor.connection)
+            val original = slotViews(view, first)
+            bar.showVariations(snapshot(), editor.connection)
+            assertFalse(original.first().hasOnClickListeners())
+            bar.showVariations(snapshot().copy(variations = second), editor.connection)
+            val rebound = slotViews(view, second)
+            assertEquals(second, rebound.map { it.text.toString() })
+            assertSame(original[0], rebound[0])
+            assertSame(original[1], rebound[1])
+            editor.assertVariation(rebound[1], 'e', "é")
+
+            val another = RecordingConnection()
+            bar.showVariations(snapshot().copy(variations = second), another.connection)
+            val next = slotViews(view, second)
+            assertNotSame(rebound.first(), next.first())
+            another.assertVariation(next.first(), 'e', "è")
+            val word = snapshot().copy(suggestions = listOf("è"), addWordCandidate = "è")
+            val added = mutableListOf<String>()
+            bar.onAddUserWord = { added += it }
+            bar.showVariations(word, another.connection)
+            val add = slotViews(view, listOf("è")).single()
+            assertTrue(add.isLongClickable)
+            assertTrue(add.performClick())
+            assertEquals(listOf("è"), added)
+            bar.showVariations(word.copy(addWordCandidate = null), another.connection)
+            val plain = slotViews(view, listOf("è")).single()
+            assertFalse(plain.isLongClickable)
+            another.assertVariation(plain, 'e', "è")
+        }
+    }
+
     @Test fun variationsTakeOverEmptyMenuEdgesAndReleaseThemWhenAMenuButtonReturns() {
         SettingsManager.setTitan2EliteRoundedCornerInsetsEnabled(context, true)
         SettingsManager.setStatusBarSlotsLeft(context, listOf(SettingsManager.STATUS_BAR_BUTTON_NONE))
