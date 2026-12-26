@@ -10,7 +10,7 @@
 # for the Actions run. GRADLE_ARGS default to :app:testStableDebugUnitTest.
 set -euo pipefail
 
-repo=djbclark/plektra-djbclark
+repo=frdminc/plektra-djbclark
 remote=origin
 ci_base_ref=${DJB_CI_BASE_REF:-origin/ci/base}
 
@@ -64,7 +64,21 @@ if [ "$release" = 1 ]; then
 fi
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+cleanup() {
+  if [ -e "$work/src/.git" ]; then
+    # The overlay is disposable and may be left dirty by an interrupted build.
+    cd "$top" || return
+    if ! $GIT -C "$top" worktree remove --force "$work/src"; then
+      echo "github-test-ref: could not remove overlay worktree $work/src" >&2
+      return
+    fi
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 $GIT -C "$top" worktree add --detach "$work/src" "$target_sha"
 cd "$work/src"
 
@@ -113,15 +127,32 @@ timeout 600 $GIT -C "$work/src" push -u "$remote" "HEAD:refs/heads/$branch" --fo
 # one of them skips, so select by workflow file, never just the newest run.
 workflow=djb-test-ref.yml
 [ "$release" = 1 ] && workflow=djb-release.yml
+# Stop querying if GitHub rejects further requests. The run can continue
+# on GitHub independently of this local waiter.
+url="https://github.com/$repo/actions"
+query_run() {
+  if timeout "$@" 2>"$work/gh-error"; then
+    return 0
+  fi
+  cat "$work/gh-error" >&2
+  if grep -Eiq 'HTTP (403|429)|rate limit' "$work/gh-error"; then
+    echo "github-test-ref: GitHub blocked Actions queries for $branch. Check the run at $url" >&2
+    exit 1
+  fi
+  return 1
+}
+
 run_json=$work/run.json
 run_id=
 for _ in 1 2 3 4 5 6 7; do
   sleep 5
-  timeout 120 gh run list -R "$repo" --workflow "$workflow" --commit "$overlay_sha" --limit 1 \
+  query_run 120 gh run list -R "$repo" --workflow "$workflow" --commit "$overlay_sha" --limit 1 \
     --json databaseId,url,status,conclusion,createdAt,headSha > "$run_json" || continue
   run_id=$(jq -r '.[0].databaseId // empty' "$run_json")
-  url=$(jq -r '.[0].url // empty' "$run_json")
-  [ -n "$run_id" ] && break
+  if [ -n "$run_id" ]; then
+    url=$(jq -r '.[0].url' "$run_json")
+    break
+  fi
 done
 if [ -z "$run_id" ]; then
   echo "github-test-ref: pushed $branch but no Actions run found yet" >&2
@@ -136,6 +167,7 @@ logdir="$HOME/.local/state/plektra-ci"
 mkdir -p "$logdir"
 # Poll in <=8 min chunks (Cursor turn safety).
 deadline=$(( $(date +%s) + ${DJB_CI_WAIT:-5400} ))
+status=unknown
 while :; do
   chunk_deadline=$(( $(date +%s) + 480 ))
   if [ "$chunk_deadline" -gt "$deadline" ]; then
@@ -143,7 +175,7 @@ while :; do
   fi
   while [ "$(date +%s)" -lt "$chunk_deadline" ]; do
     # A transient API error must not end the wait (set -e).
-    if ! timeout 60 gh run view "$run_id" -R "$repo" --json status,conclusion,url > "$work/status.json"; then
+    if ! query_run 60 gh run view "$run_id" -R "$repo" --json status,conclusion,url > "$work/status.json"; then
       sleep 30
       continue
     fi

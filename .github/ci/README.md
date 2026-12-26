@@ -6,13 +6,15 @@ ref by `scripts/github-test-ref`, which pushes `origin ci/run/<slug>`.
 ## Invocation
 
 ```bash
-# From a checkout that has scripts/github-test-ref (this branch) and origin → github.com/djbclark/plektra-djbclark
+# From a checkout that has scripts/github-test-ref (this branch) and origin → github.com/frdminc/plektra-djbclark
 scripts/github-test-ref [--no-wait] REF [GRADLE_ARGS...]
 scripts/github-test-ref --release plk/main
 scripts/github-install-latest [TAG]
 ```
 
-Default Gradle task: `:app:testStableDebugUnitTest`.
+Default Gradle task: `:app:testStableDebugUnitTest`. If GitHub blocks or rate-limits
+Actions queries, the helper exits with a link to check the run. The pushed run
+continues on GitHub.
 
 ## Signing
 

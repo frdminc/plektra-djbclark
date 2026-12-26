@@ -7,7 +7,7 @@
 # Fork-only (ci/base). Mirrors scripts/djb-install-latest but uses gh + GitHub releases.
 set -euo pipefail
 
-repo=djbclark/plektra-djbclark
+repo=frdminc/plektra-djbclark
 pkg=rocks.pkb.plektra.djb
 
 if [ -n "${ANDROID_SERIAL:-}" ]; then
