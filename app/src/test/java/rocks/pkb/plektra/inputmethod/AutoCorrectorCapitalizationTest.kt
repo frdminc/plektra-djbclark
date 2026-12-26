@@ -1,12 +1,10 @@
 package rocks.pkb.plektra.inputmethod
 
-import android.content.Context
 import android.view.KeyEvent
-import android.view.View
-import android.view.inputmethod.BaseInputConnection
 import rocks.pkb.plektra.core.suggestions.AutoReplaceController
 import rocks.pkb.plektra.core.suggestions.CurrentWordTracker
 import rocks.pkb.plektra.core.suggestions.FakeDictionaryRepository
+import rocks.pkb.plektra.core.suggestions.ReplacementEditor
 import rocks.pkb.plektra.core.suggestions.SuggestionEngine
 import rocks.pkb.plektra.core.suggestions.SuggestionSettings
 import org.junit.Assert.assertEquals
@@ -66,7 +64,7 @@ class AutoCorrectorCapitalizationTest {
         )
         val tracker = CurrentWordTracker(onWordChanged = {}, onWordReset = {})
         tracker.setWord(word)
-        val connection = FakeInputConnection(context, before + word)
+        val connection = ReplacementEditor(context, before + word)
         val result = controller.handleBoundary(
             keyCode = KeyEvent.KEYCODE_SPACE,
             event = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SPACE),
@@ -86,22 +84,5 @@ class AutoCorrectorCapitalizationTest {
         assertEquals("Don't " to true, typeThenSpace("", "Dont").let { it.first to it.second.replaced })
         assertEquals("Hi. Don't " to true, typeThenSpace("Hi. ", "Dont").let { it.first to it.second.replaced })
         assertEquals("don't " to true, typeThenSpace("", "dont").let { it.first to it.second.replaced })
-    }
-
-    private class FakeInputConnection(context: Context, initialText: String) :
-        BaseInputConnection(View(context), true) {
-        private val buffer = StringBuilder(initialText)
-        val text: String get() = buffer.toString()
-        override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence = buffer.takeLast(n)
-        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-            buffer.delete((buffer.length - beforeLength).coerceAtLeast(0), buffer.length)
-            return true
-        }
-        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-            buffer.append(text ?: "")
-            return true
-        }
-        override fun beginBatchEdit(): Boolean = true
-        override fun endBatchEdit(): Boolean = true
     }
 }

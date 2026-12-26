@@ -514,7 +514,6 @@ class PhysicalKeyboardInputMethodService : InputMethodService(), ClicksAccessibi
             clicksPowerShiftTapFilter.resetDevice(deviceId)
             accidentalKeyPressFilter.resetDevice(deviceId)
             cancelDeviceKeys(deviceId)
-            clearHardwareKeyRemapDevice(deviceId)
             val clicksDisconnected = connectedClicksInputDeviceIds.remove(deviceId)
             if (
                 clicksDisconnected &&
@@ -533,8 +532,6 @@ class PhysicalKeyboardInputMethodService : InputMethodService(), ClicksAccessibi
         override fun onInputDeviceChanged(deviceId: Int) {
             clicksPowerShiftTapFilter.resetDevice(deviceId)
             accidentalKeyPressFilter.resetDevice(deviceId)
-            clicksPowerButtonEventMapper.resetDevice(deviceId)
-            clearHardwareKeyRemapDevice(deviceId)
             SoftwareKeyboardAutoDetector.onInputDevicesChanged()
             val wasClicksKeyboard = deviceId in connectedClicksInputDeviceIds
             val device = InputDevice.getDevice(deviceId)
@@ -5109,6 +5106,7 @@ class PhysicalKeyboardInputMethodService : InputMethodService(), ClicksAccessibi
         clicksPowerButtonEventMapper.resetDevice(deviceId) { code ->
             cancelPressedKey(ModifierPress(code, deviceId))
         }
+        clearHardwareKeyRemapDevice(deviceId)
         cancelClicksKeys(deviceId)
         // Ctrl and Shift need not be remapped. A detached keyboard never sends their ups.
         modifierHolds.keys.filter { it.deviceId == deviceId }.forEach(::cancelPressedKey)
@@ -5249,7 +5247,8 @@ class PhysicalKeyboardInputMethodService : InputMethodService(), ClicksAccessibi
                 event,
                 physicalKeyboardProfileOverride,
                 enabledKeyRemapsFor(event),
-                hardwareKeyRemapper
+                hardwareKeyRemapper,
+                device = device
             )
         )
         val isConfiguredModifier = when (configuredButtonMode) {

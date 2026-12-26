@@ -159,9 +159,10 @@ object DeviceSpecific {
         event: KeyEvent?,
         physicalProfileOverride: String? = null,
         enabledRemapIds: Set<String> = emptySet(),
-        remapper: HardwareKeyRemapper = hardwareKeyRemapper
+        remapper: HardwareKeyRemapper = hardwareKeyRemapper,
+        device: InputDevice? = inputDevice(event)
     ): Int {
-        val model = resolveKeyboardModel(event, physicalProfileOverride)
+        val model = resolveKeyboardModel(event, physicalProfileOverride, device)
         val normalizedKeyCode = when (model) {
             KeyboardModel.Q25 -> q25NormalizedKeyCode(keyCode)
             else -> canonicalPositionKeyCode(model, keyCode, event)
@@ -456,10 +457,12 @@ object DeviceSpecific {
 
     private fun resolveKeyboardModel(
         event: KeyEvent?,
-        physicalProfileOverride: String?
+        physicalProfileOverride: String?,
+        device: InputDevice? = inputDevice(event)
     ): KeyboardModel {
+        val identity = device?.let(::keyboardInputIdentity)
         return keyboardModelForProfile(
-            resolveInputProfile(event, physicalProfileOverride).profileId
+            resolveInputProfile(identity, physicalProfileOverride).profileId
         )
     }
 

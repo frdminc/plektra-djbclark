@@ -1076,12 +1076,12 @@ class InputEventRouterModifierE2ETest {
     }
 
     @Test
-    fun physicalAltCtrl_keepsAltPrecedenceAndAltMeta() {
+    fun physicalAltCtrl_keepsCtrlPrecedenceAndAltMeta() {
         val callbacks = callbacksWithCurrentLayout()
         primeAltOneShot(callbacks)
         modifierStateController.ctrlPressed = true
         modifierStateController.ctrlPhysicallyPressed = true
-        val altResult = routeKeyDown(
+        val ctrlResult = routeKeyDown(
             KeyEvent.KEYCODE_A,
             keyDown(
                 KeyEvent.KEYCODE_A,
@@ -1090,11 +1090,15 @@ class InputEventRouterModifierE2ETest {
             ),
             callbacks
         )
-        assertTrue(altResult is InputEventRouter.EditableFieldRoutingResult.Consume)
-        assertEquals(listOf("@"), inputConnectionRecorder.committedTexts)
-        assertTrue(inputConnectionRecorder.contextMenuActions.isEmpty())
+        assertTrue(ctrlResult is InputEventRouter.EditableFieldRoutingResult.Consume)
+        assertTrue(inputConnectionRecorder.committedTexts.isEmpty())
+        val firstSent = inputConnectionRecorder.sentKeyEvents.single()
+        assertEquals(KeyEvent.KEYCODE_A, firstSent.keyCode)
+        assertTrue(firstSent.isCtrlPressed)
+        assertTrue(firstSent.isAltPressed)
 
-        // Unmapped physical Alt+Ctrl keeps original Alt meta bits on native Ctrl passthrough.
+        // Physical Alt+Ctrl keeps original Alt meta bits on native Ctrl passthrough.
+        inputConnectionRecorder.sentKeyEvents.clear()
         alternateCharacterManager.removeAltKeyMapping(KeyEvent.KEYCODE_Q)
         ctrlKeyMap = mapOf(
             KeyEvent.KEYCODE_Q to KeyMappingLoader.CtrlMapping("native_ctrl", "")

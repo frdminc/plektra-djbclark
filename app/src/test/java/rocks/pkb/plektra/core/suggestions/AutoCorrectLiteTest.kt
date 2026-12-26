@@ -1,9 +1,6 @@
 package rocks.pkb.plektra.core.suggestions
 
-import android.content.Context
 import android.view.KeyEvent
-import android.view.View
-import android.view.inputmethod.BaseInputConnection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -260,7 +257,7 @@ class AutoCorrectLiteTest {
         }
         val tracker = CurrentWordTracker(onWordChanged = {}, onWordReset = {})
         tracker.setWord(typed)
-        val connection = FakeInputConnection(context, typed)
+        val connection = ReplacementEditor(context, typed)
         val result = controller.handleBoundary(
             keyCode = KeyEvent.KEYCODE_SPACE,
             event = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SPACE),
@@ -377,31 +374,5 @@ class AutoCorrectLiteTest {
         val (result, text) = boundary(repository, "wich", language = "en")
         assertFalse(result.replaced)
         assertEquals("wich ", text)
-    }
-
-    private class FakeInputConnection(
-        context: Context,
-        initialText: String
-    ) : BaseInputConnection(View(context), true) {
-        private val buffer = StringBuilder(initialText)
-
-        val text: String
-            get() = buffer.toString()
-
-        override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence = buffer.takeLast(n)
-
-        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-            buffer.delete((buffer.length - beforeLength).coerceAtLeast(0), buffer.length)
-            return true
-        }
-
-        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-            buffer.append(text ?: "")
-            return true
-        }
-
-        override fun beginBatchEdit(): Boolean = true
-
-        override fun endBatchEdit(): Boolean = true
     }
 }
