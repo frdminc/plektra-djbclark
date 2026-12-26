@@ -1591,7 +1591,6 @@ class PhysicalKeyboardInputMethodService : InputMethodService(), ClicksAccessibi
         val ic = inputConnection ?: return false
         val actionId = resolveEditorAction(info)
         val ctrlActiveForEnter = ctrlActiveBeforePrelude || isCtrlModifierActive(event)
-        val shiftActiveForEnter = shiftOneShotBeforeConsume || isShiftModifierActive(event)
         val symEnterSendActive =
             symTogglePendingOnKeyUp &&
                 resolveAppEnterAdditionalSendShortcut(info) == SettingsManager.ENTER_ADDITIONAL_SEND_SHORTCUT_SYM_ENTER
