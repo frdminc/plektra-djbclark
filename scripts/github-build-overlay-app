@@ -11,7 +11,7 @@
 # overlay-app-<UTC time>-<sha8>. Never builds on this machine.
 set -euo pipefail
 
-repo=djbclark/plektra-djbclark
+repo=frdminc/plektra-djbclark
 remote=origin
 ci_base_ref=${DJB_CI_BASE_REF:-origin/ci/base}
 GIT=${GIT:-git}
