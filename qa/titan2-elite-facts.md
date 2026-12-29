@@ -309,3 +309,4 @@ Verified on Unihertz Titan 2 Elite (Android 16) via `handqa` against isolated `r
 
 1. Device updated from Android 16 (`Titan 2 Elite_V02.00.06`) to Android 17 (`ro.build.version.release=17`, `ro.build.version.sdk=37`, `ro.build.version.codename=REL`, `ro.build.display.id=Titan 2 Elite_V02.00.09`, `ro.build.version.security_patch=2026-09-05`), verified by `adb shell getprop` on 2026-12-26.
 2. `adb shell dumpsys input_method` on Android 17 renamed `mCurId=` to `mCurImeId=` (observed `mCurImeId=rocks.pkb.plektra.djb/rocks.pkb.plektra.inputmethod.PhysicalKeyboardInputMethodService`, `mInputShown=false`). Discovered during handqa staging; fixed upstream in [`frdminc/handqa#19`](https://github.com/frdminc/handqa/pull/19). The archived in-repo `qa/plektra_qa/ledger.py` and `qa/plektra_qa/screen_gate.py` still match `mCurId=`.
+3. On 2026-12-29, after the 26.12 update, both `default_input_method` and `mCurImeId` identified Plektra djb while `mInputShown=false`.
